@@ -119,6 +119,18 @@ pageHome = function () {
 
   const H = HOME.data;
   const vol = H.vol;
+
+  /* 시맨틱 정의가 읽는 컬럼이 창고에 없으면 맨 위에 알린다(/semantic/drift). 그대로 두면
+     에이전트가 없는 컬럼으로 SQL 을 만든다. 그래프 서버를 연결하지 않았으면 아무것도 그리지 않는다. */
+  const sd = H.semantic;
+  if (sd && sd.missing && sd.missing.length) {
+    const hit = [...new Set(sd.missing.flatMap(m => (m.metrics || []).map(x => x.metric)))];
+    p.appendChild(el(`<div class="note warn" style="margin-bottom:14px">${ic14('alert')}
+      <span><b>시맨틱 정의와 테이블이 어긋났습니다.</b> 정의가 읽는 컬럼 ${sd.missing.length}개가 창고에 없습니다 —
+      ${esc(sd.missing.slice(0, 3).map(m => `${m.schema}.${m.table}.${m.column}`).join(', '))}${sd.missing.length > 3 ? ' 외' : ''}.
+      영향 지표 ${hit.length}개${hit.length ? ': ' + esc(hit.slice(0, 4).join(', ')) + (hit.length > 4 ? ' 외' : '') : ''}.
+      그래프는 마지막으로 맞았던 정의에 머물러 있습니다.</span></div>`));
+  }
   const s7 = H.span['7d'].sum;
   const CH = (i) => `var(--w-chart-${(i % 12) + 1})`;
 
