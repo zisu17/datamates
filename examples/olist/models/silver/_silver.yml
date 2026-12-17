@@ -1,0 +1,43 @@
+# 키 테스트만 둔다. 컬럼 설명과 키 선언(constraints)은 값 대조가 끝난 뒤에 넣는다
+# (설계 문서 9.1절 — 원본에 없던 정보를 처음부터 넣으면 정답률 비교가 흐려진다).
+# 컬럼 두 개로 된 키의 중복 검사는 tests/ 에 있다.
+version: 2
+models:
+  - name: orders
+    columns:
+      - name: order_id
+        data_tests: [unique, not_null]
+  - name: customers
+    columns:
+      - name: customer_id
+        data_tests: [unique, not_null]
+  - name: products
+    columns:
+      - name: product_id
+        data_tests: [unique, not_null]
+  - name: sellers
+    columns:
+      - name: seller_id
+        data_tests: [unique, not_null]
+  - name: product_category_name_translation
+    columns:
+      - name: product_category_name
+        data_tests: [unique, not_null]
+  - name: order_items
+    columns:
+      - name: order_id
+        data_tests: [not_null]
+      - name: order_item_id
+        data_tests: [not_null]
+  - name: order_payments
+    columns:
+      - name: order_id
+        data_tests: [not_null]
+      - name: payment_sequential
+        data_tests: [not_null]
+  - name: order_reviews
+    columns:
+      - name: review_id
+        data_tests: [not_null]
+      - name: order_id
+        data_tests: [not_null]

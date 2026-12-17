@@ -1,0 +1,12 @@
+# Olist 예제 프로젝트. Bronze(원본 문자열)에 타입만 입혀 Silver 를 만든다.
+# 테이블·컬럼 이름은 원본과 같다 — 시맨틱 정의와 평가셋이 이 이름을 쓴다.
+name: olist
+version: "1.0"
+config-version: 2
+profile: olist
+model-paths: ["models"]
+test-paths: ["tests"]
+
+models:
+  olist:
+    +materialized: table
