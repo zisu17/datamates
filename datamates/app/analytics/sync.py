@@ -20,50 +20,64 @@ Superset 은 자기 데이터셋 정의를 갖는데, 사람이 그걸 손으로
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
+from urllib.parse import quote
 
-from .. import manifest, store
+from .. import manifest, store, warehouse
 from ..errors import ApiError
 from . import client
 
 logger = logging.getLogger(__name__)
 
-CATALOG = "ice"
+# DuckDB 시절의 연결("Data Mates 웨어하우스")과 이름을 달리한다. 예전 연결과 그 위의
+# 차트를 건드리지 않아야 예전 구성으로 되돌아갔을 때 그대로 열린다.
+DATABASE_NAME = "Data Mates 웨어하우스 (Databricks)"
 
 
 def _sup_schema(phys: str) -> tuple[str, str]:
-    """analytics.fct_events → ("ice.analytics", "fct_events")."""
+    """silver.orders → ("silver", "orders"). 카탈로그는 연결 주소의 기본값을 쓴다."""
     parts = [p for p in phys.split(".") if p]
     if len(parts) != 2:
         raise ApiError("INVALID_ARGUMENT",
                        f"{phys} 는 스키마.테이블 형식이 아닙니다.")
-    return f"{CATALOG}.{parts[0]}", parts[1]
+    return parts[0], parts[1]
+
+
+def _sqlalchemy_uri() -> str:
+    """Superset 이 붙을 주소. 토큰은 읽기 전용 것을 준다 — 분석 화면은 읽기만 한다.
+
+    Superset 은 이 주소를 메타DB 에 암호화해 저장하고, API 응답에는 토큰을 가려서 낸다.
+    """
+    s = warehouse.settings()
+    token = os.environ.get("DATABRICKS_TOKEN_READONLY") or s["DATABRICKS_TOKEN"]
+    return (f"databricks://token:{quote(token, safe='')}@{s['DATABRICKS_HOST']}:443"
+            f"?http_path={quote(s['DATABRICKS_HTTP_PATH'], safe='')}"
+            f"&catalog={quote(s['DATABRICKS_CATALOG'], safe='')}")
 
 
 def _database_id() -> int:
-    """분석용 DuckDB 연결의 id. 없으면 만든다.
+    """분석용 Databricks 연결의 id. 없으면 만들고, 있으면 주소를 지금 값으로 맞춘다.
 
-    없으면 첫 동기화에서 생성해 별도의 수동 준비 없이 분석 기능을 사용할 수 있게 한다.
+    주소를 매번 다시 쓰는 이유는 토큰이 만료되기 때문이다(새 계정 기본 14일).
+    .env 의 토큰만 바꾸고 서버를 다시 띄우면 Superset 도 새 토큰을 쓴다.
     """
-    from ..config import SUPERSET_PREFIX      # noqa: F401 — 문서용 참조
-    name = "Data Mates 웨어하우스"
     import json as _json
+    body = {
+        "database_name": DATABASE_NAME,
+        "sqlalchemy_uri": _sqlalchemy_uri(),
+        "expose_in_sqllab": True,
+        "allow_dml": False,        # 조회 전용 — 쓰기는 dbt 와 수집의 일이다
+        "cache_timeout": 60,
+    }
     q = _json.dumps({"filters": [
-        {"col": "database_name", "opr": "eq", "value": name}]})
+        {"col": "database_name", "opr": "eq", "value": DATABASE_NAME}]})
     out = client.api("GET", f"/api/v1/database/?q={q}")
     if out and out.get("count"):
-        return out["result"][0]["id"]
-
-    out = client.api("POST", "/api/v1/database/", json={
-        "database_name": name,
-        # 컨테이너 안의 인메모리 DuckDB. 실제 데이터는 접속 훅이 ATTACH 하는
-        # Iceberg 카탈로그에 있다 — superset_config.py 참고.
-        "sqlalchemy_uri": "duckdb:///:memory:",
-        "expose_in_sqllab": True,
-        "allow_dml": False,        # 조회 전용 — 쓰기는 dbt 와 Spark 의 일이다
-        "cache_timeout": 60,
-    })
-    return out["id"]
+        db_id = out["result"][0]["id"]
+        client.api("PUT", f"/api/v1/database/{db_id}", json=body)
+        return db_id
+    return client.api("POST", "/api/v1/database/", json=body)["id"]
 
 
 def _find_dataset(db_id: int, schema: str, table: str) -> int | None:

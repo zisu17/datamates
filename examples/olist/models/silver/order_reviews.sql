@@ -6,4 +6,4 @@ select
     review_comment_message,
     cast(review_creation_date as timestamp_ntz) as review_creation_date,
     cast(review_answer_timestamp as timestamp_ntz) as review_answer_timestamp
-from {{ source('bronze', 'order_reviews') }}
+from {{ source('bronze', 'bronze_order_reviews') }}

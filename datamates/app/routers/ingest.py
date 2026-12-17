@@ -531,7 +531,7 @@ def run_log(job_id: str, run_id: str, try_number: int = 1) -> dict[str, Any]:
 def execute(job_id: str) -> dict[str, Any]:
     """실제 적재. 수집 DAG 이 부른다 — 화면이 직접 부르지는 않는다.
 
-    적재 엔진(DuckDB)이 이 프로세스에만 있어서 실행이 여기서 일어난다.
+    적재 코드(ingest.py)가 이 프로세스에만 있어서 실행이 여기서 일어난다.
     Airflow 는 언제 돌릴지와 겹치지 않게 잡아두는 일, 그리고 끝났다는
     Asset 이벤트를 내는 일을 맡는다.
     """

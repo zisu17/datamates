@@ -7,4 +7,4 @@ select
     cast(order_delivered_carrier_date as timestamp_ntz) as order_delivered_carrier_date,
     cast(order_delivered_customer_date as timestamp_ntz) as order_delivered_customer_date,
     cast(order_estimated_delivery_date as timestamp_ntz) as order_estimated_delivery_date
-from {{ source('bronze', 'orders') }}
+from {{ source('bronze', 'bronze_orders') }}

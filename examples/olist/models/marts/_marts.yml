@@ -1,0 +1,54 @@
+# Gold 마트. 설명과 표시 이름(meta.label)은 Unity Catalog 와 Superset 에 그대로 실린다.
+version: 2
+models:
+  - name: fct_order_lines
+    description: 주문 상품 한 줄이 한 행인 매출 분석 기준 표.
+    columns:
+      - name: order_id
+        description: 주문 ID
+        meta: {label: 주문 ID}
+        data_tests: [not_null]
+      - name: order_item_id
+        description: 주문 안의 상품 순번
+        meta: {label: 상품 순번}
+        data_tests: [not_null]
+      - name: customer_state
+        description: 고객 주(州) 약어
+        meta: {label: 고객 주}
+      - name: seller_state
+        description: 판매자 주(州) 약어
+        meta: {label: 판매자 주}
+      - name: product_category
+        description: 상품 카테고리(영문). 번역이 없는 카테고리는 비어 있다
+        meta: {label: 상품 카테고리}
+      - name: order_status
+        description: 주문 상태
+        meta: {label: 주문 상태}
+      - name: order_purchase_timestamp
+        description: 구매 시각
+        meta: {label: 구매 시각}
+      - name: price
+        description: 상품 가격
+        meta: {label: 가격}
+      - name: freight_value
+        description: 배송비
+        meta: {label: 배송비}
+  - name: mart_sales_monthly
+    description: 월별 주문 수·매출. 취소·판매 불가 주문은 뺀다.
+    columns:
+      - name: order_month
+        description: 구매 월(1일)
+        meta: {label: 구매 월}
+        data_tests: [unique, not_null]
+      - name: order_count
+        description: 주문 수
+        meta: {label: 주문 수}
+      - name: item_count
+        description: 주문 상품 줄 수
+        meta: {label: 상품 수}
+      - name: revenue
+        description: 매출(상품 가격 합)
+        meta: {label: 매출}
+      - name: freight
+        description: 배송비 합
+        meta: {label: 배송비}

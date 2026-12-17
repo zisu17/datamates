@@ -34,7 +34,7 @@ def build(targets: list[str], include_seeds: bool = False,
 
     include_seeds 는 원천 CSV 를 매 실행마다 다시 적재할지 다. 기본은 꺼둔다 —
     seed 는 레포 안의 파일이라 사람이 고칠 때만 바뀌는데, 매번 적재하면 dbt 호출이
-    seed 수만큼 늘고 그만큼 Spark 세션 기동 비용(호출당 약 15초)이 붙는다.
+    seed 수만큼 늘고 그만큼 dbt 기동 비용(호출마다 창고 접속까지 수 초)이 붙는다.
     꺼도 그래프에는 그대로 보인다 — 실행 대상에서만 빠진다.
     """
     entries = manifest.all_entries()

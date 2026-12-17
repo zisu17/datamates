@@ -32,8 +32,8 @@ FREQ_CRON: dict[str, str | None] = {
 # API 가 같은 파일을 읽는다.
 CONTAINER_RUNS_DIR = "/opt/datamates/runs"
 
-# DuckLake 커밋 충돌을 방지하기 위해 파이프라인 안의 dbt 태스크를 순차 실행한다.
-# Elementary 훅이 실행마다 같은 관측 테이블을 갱신하므로 모델이 달라도 충돌할 수 있다.
+# 파이프라인 안의 dbt 태스크를 순차 실행한다. Elementary 훅이 실행마다 같은 관측
+# 테이블을 갱신하므로, 모델이 달라도 동시에 돌면 Delta 커밋이 서로 부딪힐 수 있다.
 MAX_ACTIVE_TASKS = 1
 
 # 위의 제한은 «한 DAG 안»에서만 통한다. 데이터 수집은 별도 DAG 이라 그것만으로는
@@ -41,7 +41,7 @@ MAX_ACTIVE_TASKS = 1
 # 빌드 태스크도 수집과 같은 풀에 넣는다. (ingestdag.POOL 과 같은 값)
 #
 # 풀의 슬롯 수는 main.py의 ensure_pool에서 관리한다.
-POOL = "iceberg_write"
+POOL = "warehouse_write"
 
 # run_id 에는 ':' 와 '+' 가 들어간다(manual__2026-08-07T02:30:00+00:00).
 # 그대로 디렉터리명으로 쓰면 macOS 쪽 파일 공유에서 문제가 되므로 양쪽에서 같은 규칙으로 씻는다.

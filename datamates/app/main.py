@@ -66,7 +66,7 @@ def _startup() -> None:
     store.init()
     _seed_marts()
     _backfill_rule_results()
-    _ensure_iceberg_pool()
+    _ensure_write_pool()
     _regenerate_dags()
     _sync_analytics_datasets()
 
@@ -168,8 +168,8 @@ def _regenerate_dags() -> None:
         print(f"[datamates] DAG 재생성 실패 (기동은 계속): {e}")
 
 
-def _ensure_iceberg_pool() -> None:
-    """Iceberg 커밋을 한 줄에 세우는 Airflow 풀을 만들어 둔다.
+def _ensure_write_pool() -> None:
+    """웨어하우스 쓰기(수집·모델 빌드)를 한곳에서 조이는 Airflow 풀을 만들어 둔다.
 
     없으면 이 풀을 지정한 태스크(수집·모델 빌드)가 큐에 들어가지도 못한다.
     Airflow 가 아직 안 떠 있을 수 있으므로 실패해도 서버 기동은 막지 않는다 —
@@ -178,12 +178,11 @@ def _ensure_iceberg_pool() -> None:
     from . import airflow_client as af
     from .daggen import MAX_ACTIVE_TASKS, POOL
     try:
-        # 카탈로그가 SQLite 였을 때는 슬롯이 1이어야 했다(동시 커밋이 깨졌다).
-        # Postgres 로 옮긴 뒤로는 카탈로그가 아니라 메모리가 상한이라, DAG 안 동시
-        # 실행 수와 같은 값을 쓴다 — 두 곳이 따로 놀면 어느 쪽이 실제로 막는지 알기 어렵다.
+        # DAG 안 동시 실행 수와 같은 값을 쓴다 — 두 곳이 따로 놀면 어느 쪽이 실제로
+        # 막는지 알기 어렵다.
         af.ensure_pool(POOL, MAX_ACTIVE_TASKS,
-                       f"웨어하우스 동시 커밋 상한 — 슬롯 {MAX_ACTIVE_TASKS} "
-                       f"(DuckLake 낙관적 동시성. daggen.MAX_ACTIVE_TASKS 참고)")
+                       f"웨어하우스 동시 쓰기 상한 — 슬롯 {MAX_ACTIVE_TASKS} "
+                       f"(daggen.MAX_ACTIVE_TASKS 참고)")
     except Exception as e:                       # noqa: BLE001
         print(f"[datamates] Airflow 풀 {POOL} 준비 실패 (기동은 계속): {e}")
 

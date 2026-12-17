@@ -5,4 +5,4 @@ select
     cast(customer_zip_code_prefix as int) as customer_zip_code_prefix,
     customer_city,
     customer_state
-from {{ source('bronze', 'customers') }}
+from {{ source('bronze', 'bronze_customers') }}

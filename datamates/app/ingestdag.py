@@ -1,7 +1,7 @@
 """데이터 수집 작업 → Airflow DAG 파일 생성.
 
 역할 분담이 파이프라인 DAG 과 다르다. 파이프라인은 컨테이너 안에서 dbt 를
-직접 돌리지만, 수집은 **적재를 Data Mates API 에 시킨다**. 적재 엔진(DuckDB)이
+직접 돌리지만, 수집은 **적재를 Data Mates API 에 시킨다**. 적재 코드(ingest.py)가
 API 쪽에만 있고, 같은 코드를 컨테이너에 한 벌 더 두면 미리보기와 실제 적재가
 서로 다르게 동작할 여지가 생기기 때문이다. Airflow 가 맡는 것은 세 가지다 —
 언제 돌릴지, 동시에 돌지 않게 잡아두는 것, 끝났다고 알리는 것.
@@ -23,7 +23,7 @@ from .daggen import POOL, FREQ_CRON, model_asset_uri
 # 파이프라인 id 가 pl 로 시작해서 그것만으로 구분된다.
 ING_PREFIX = DAG_PREFIX
 
-# 적재 요청은 오래 걸릴 수 있다(원격 API 응답 + Iceberg 커밋).
+# 적재 요청은 오래 걸릴 수 있다(원격 API 응답 + 창고 커밋, 창고가 꺼져 있으면 깨우는 시간까지).
 REQUEST_TIMEOUT = 900
 
 # 남은 구간이 있을 때 이어서 다시 부르는 최대 횟수. 무한 반복을 막는 안전장치이자,

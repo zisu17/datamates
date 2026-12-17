@@ -318,7 +318,7 @@ def guest_token(uuid: str) -> str:
 # ─────────────────────────────────────────────────────────────
 
 def run_query(payload: dict[str, Any]) -> dict[str, Any]:
-    """분석 실행. Superset 이 SQL 을 만들고 DuckDB 가 돈다.
+    """분석 실행. Superset 이 SQL 을 만들고 Databricks 창고가 돈다.
 
     화면은 SQL 을 보지 않는다 — 컬럼과 행만 받는다.
     """

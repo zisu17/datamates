@@ -4,18 +4,17 @@
 정제는 dbt 모델이 한다. 타입 캐스팅조차 하지 않고 문자열로 두는 것이 기본이다.
 여기서 한 줄이라도 변환하면 가공 로직이 두 군데로 갈라져 계보가 끊긴다.
 
-적재 엔진은 DuckDB(DuckLake) 다. 웨어하우스가 Iceberg 였을 때는 pyiceberg 로
-REST 카탈로그에 직접 커밋했다 — dbt-spark 경로가 호출마다 JVM 기동 15초를 물었기
-때문이다. DuckLake 로 옮긴 지금은 dbt 도 같은 엔진을 쓰므로 그 우회의 이유가
-사라졌고, 수집·모델이 하나의 카탈로그(Postgres `ducklake` DB)에 커밋한다.
+적재는 Databricks SQL 창고가 한다. 행을 Parquet 파일 하나로 만들어 Unity Catalog
+볼륨(<스키마>.landing)에 올리고, 그 파일을 read_files 로 읽어 Delta 테이블에 넣는다.
+행마다 INSERT 를 보내는 것보다 수십 배 빠르고, 타입이 파일에 적혀 있어 Databricks 가
+추측하지 않는다(값은 전부 문자열이다). 올린 파일은 적재가 끝나면 지운다 — 데이터는
+이미 Delta 에 있고, 남겨 두면 덧붙이기마다 볼륨만 불어난다.
 
-전체 교체(overwrite)는 CREATE OR REPLACE 로 한다 — DuckLake 커밋이 스냅샷이라
-읽는 쪽은 교체 도중에도 이전 스냅샷을 본다. 덧붙임(append)은 INSERT BY NAME 으로
-컬럼 순서에 기대지 않는다.
+전체 교체(overwrite)는 CREATE OR REPLACE 로 한다 — Delta 커밋이라 읽는 쪽은 교체
+도중에도 이전 판을 본다. 덧붙임(append)은 INSERT BY NAME 으로 컬럼 순서에 기대지 않는다.
 
-수집 태스크는 dbt 빌드 태스크와 같은 Airflow 풀(iceberg_write)에 넣는다.
-카탈로그가 SQLite 였을 때는 동시 커밋이 반드시 깨져서 슬롯 1로 **직렬화**하려는
-장치였고, 지금은 동시 커밋 수를 한곳에서 조이는 손잡이로 남았다. daggen 참고.
+수집 태스크는 dbt 빌드 태스크와 같은 Airflow 풀(warehouse_write)에 넣는다.
+동시 커밋 수를 한곳에서 조이는 손잡이다. daggen 참고.
 """
 
 from __future__ import annotations
@@ -23,19 +22,19 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import re
+import tempfile
 import time
+import uuid
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
-from . import dbtproj, store
-from .config import dbt_env
+from . import dbtproj, store, warehouse
+from .config import RAW_SCHEMA
 from .errors import ApiError
-
-# 수집이 적재하는 네임스페이스. analytics 는 dbt 소유, raw 는 수집 소유다.
-RAW_SCHEMA = "raw"
 
 # 표본 조회에서 읽을 최대 행수. 스키마 추론과 미리보기에만 쓴다.
 SAMPLE_LIMIT = 50
@@ -74,46 +73,6 @@ def check_table_name(name: str) -> None:
         raise ApiError("INVALID_ARGUMENT",
                        "테이블 이름은 소문자로 시작하고 소문자·숫자·밑줄만 쓸 수 있습니다 "
                        "(2~63자). 예: raw_orders")
-
-
-# ---------------------------------------------------------------- 카탈로그
-
-def catalog() -> Any:
-    """DuckLake 쓰기 커넥션. dbt 가 쓰는 것과 같은 카탈로그(Postgres)다.
-
-    호출마다 새로 열고 load() 가 닫는다 — 수집은 드물고 한 번에 끝나는 일이라
-    커넥션을 들고 있을 이유가 없고, 짧게 열면 호스트·Airflow 컨테이너 어디서
-    불려도 상태가 남지 않는다. 동시 커밋은 DuckLake 가 Postgres 트랜잭션으로
-    중재한다.
-    """
-    try:
-        import duckdb
-    except ImportError as e:      # pragma: no cover
-        raise ApiError("UPSTREAM_UNAVAILABLE",
-                       "적재 엔진(duckdb)이 설치되어 있지 않습니다.",
-                       status=503) from e
-    env = dbt_env()
-    minio = env.get("MINIO_ENDPOINT", "http://localhost:9000")
-    host = minio.split("://", 1)[-1].rstrip("/")
-    con = duckdb.connect()
-    con.execute("INSTALL ducklake; INSTALL postgres; LOAD ducklake;")
-    con.execute(
-        "CREATE OR REPLACE SECRET ingest_s3 (TYPE s3, KEY_ID ?, SECRET ?, ENDPOINT ?, "
-        "USE_SSL ?, URL_STYLE 'path', REGION 'us-east-1');",
-        [env.get("MINIO_ROOT_USER", "minioadmin"),
-         env.get("MINIO_ROOT_PASSWORD", "minioadmin"),
-         host, minio.startswith("https://")])
-    con.execute(
-        "ATTACH 'ducklake:postgres:dbname=ducklake host={h} port={p} user={u} password={pw}' AS lake"
-        .format(h=env.get("POSTGRES_HOST", "localhost"),
-                p=env.get("POSTGRES_PORT", "5432"),
-                u=env.get("POSTGRES_USER", "datamates"),
-                pw=env.get("POSTGRES_PASSWORD", "datamates")))
-    return con
-
-
-def ensure_namespace(cat: Any) -> None:
-    cat.execute(f'CREATE SCHEMA IF NOT EXISTS lake."{RAW_SCHEMA}"')
 
 
 # ---------------------------------------------------------------- 표본 읽기
@@ -802,7 +761,7 @@ def apply_dedupe(rows: list[dict[str, Any]], dedupe: str) -> tuple[list[dict[str
     """중복 기준이 같은 행은 마지막 것만 남긴다. (남은 행, 버린 수)
 
     **이번에 적재하는 묶음 안에서만 본다.** 이미 테이블에 들어가 있는 행과는
-    비교하지 않는다 — Iceberg 에서 그것을 하려면 기존 데이터를 읽어 병합(merge)해야
+    비교하지 않는다 — Delta 에서 그것을 하려면 기존 데이터를 읽어 병합(merge)해야
     하고, 그건 «원본을 그대로 넣는다» 는 수집의 약속을 넘어선다.
 
     그래서 이 설정이 «완전한 유일성» 을 뜻하는 경우는 전체 교체(overwrite)일 때다.
@@ -840,46 +799,62 @@ def load(table_name: str, rows: list[dict[str, Any]],
     스키마가 이미 있는 테이블과 다르면 «컬럼이 늘어난 경우»만 허용하지 않고
     실패시킨다. 조용히 맞추면 어긋난 데이터가 그대로 쌓인다.
     """
+    import pyarrow.parquet as pq
+
     rows, dropped = apply_dedupe(rows, dedupe)
     full = f"{RAW_SCHEMA}.{table_name}"
     # 한 번의 적재는 같은 시각을 갖는다. 행마다 다시 찍으면 같은 배치가 초 단위로
     # 갈라져, 최신 행을 고를 때 배치가 아니라 행 순서를 따르게 된다.
     arrow = to_arrow(rows, columns, _now().isoformat(timespec="seconds"))
 
-    con = catalog()
-    try:
-        ensure_namespace(con)
-        have_rows = con.execute(
-            "SELECT column_name FROM information_schema.columns "
-            "WHERE table_catalog = 'lake' AND table_schema = ? AND table_name = ?",
-            [RAW_SCHEMA, table_name]).fetchall()
-        exists = bool(have_rows)
+    cat = warehouse.catalog()
+    schema = f"`{cat}`.`{RAW_SCHEMA}`"
+    qualified = f"{schema}.`{table_name}`"
+    with tempfile.TemporaryDirectory(prefix="datamates_ingest_") as tmp:
+        local = os.path.join(tmp, "batch.parquet")
+        pq.write_table(arrow, local)
+        # 파일 이름을 적재마다 다르게 한다. 같은 테이블에 두 적재가 겹쳐도 서로의 파일을 덮지 않는다.
+        remote = f"/Volumes/{cat}/{RAW_SCHEMA}/landing/{table_name}-{uuid.uuid4().hex}.parquet"
+        # schemaEvolutionMode => 'none': read_files 가 기본으로 붙이는 여분 컬럼(_rescued_data)을 막는다.
+        incoming = (f"read_files('{remote}', format => 'parquet', "
+                    f"schemaEvolutionMode => 'none')")
 
-        if exists:
-            have = {r[0] for r in have_rows}
-            want = set(arrow.schema.names)
-            if want != have:
-                raise ApiError(
-                    "VALIDATION_FAILED",
-                    f"{full} 의 컬럼이 기존 테이블과 다릅니다. "
-                    f"새로 생긴 컬럼: {', '.join(sorted(want - have)) or '없음'} / "
-                    f"사라진 컬럼: {', '.join(sorted(have - want)) or '없음'}. "
-                    f"스키마를 확인하고 다시 저장해 주세요.")
+        con = warehouse.open_connection(write=True, staging_dir=tmp)
+        cur = con.cursor()
+        try:
+            cur.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+            cur.execute(f"CREATE VOLUME IF NOT EXISTS {schema}.`landing`")
+            cur.execute(f"SELECT column_name FROM `{cat}`.information_schema.columns "
+                        "WHERE table_schema = ? AND table_name = ?", [RAW_SCHEMA, table_name])
+            have = {r[0] for r in cur.fetchall()}
+            exists = bool(have)
 
-        con.register("__incoming", arrow)
-        qualified = f'lake."{RAW_SCHEMA}"."{table_name}"'
-        if not exists:
-            con.execute(f"CREATE TABLE {qualified} AS SELECT * FROM __incoming")
-        elif mode == "overwrite":
-            # 스냅샷 커밋이라 원자적이다 — 읽는 쪽은 교체가 끝나기 전까지 이전
-            # 스냅샷을 본다 (Iceberg 시절 tbl.overwrite 와 같은 성질).
-            con.execute(f"CREATE OR REPLACE TABLE {qualified} AS SELECT * FROM __incoming")
-        else:
-            # BY NAME: 컬럼 «이름» 으로 맞춘다. 위에서 집합이 같음을 확인했으므로
-            # 순서가 달라도 어긋나지 않는다.
-            con.execute(f"INSERT INTO {qualified} BY NAME SELECT * FROM __incoming")
-    finally:
-        con.close()
+            if exists:
+                want = set(arrow.schema.names)
+                if want != have:
+                    raise ApiError(
+                        "VALIDATION_FAILED",
+                        f"{full} 의 컬럼이 기존 테이블과 다릅니다. "
+                        f"새로 생긴 컬럼: {', '.join(sorted(want - have)) or '없음'} / "
+                        f"사라진 컬럼: {', '.join(sorted(have - want)) or '없음'}. "
+                        f"스키마를 확인하고 다시 저장해 주세요.")
+
+            cur.execute(f"PUT '{local}' INTO '{remote}' OVERWRITE")
+            try:
+                if not exists:
+                    cur.execute(f"CREATE TABLE {qualified} AS SELECT * FROM {incoming}")
+                elif mode == "overwrite":
+                    # Delta 커밋이라 원자적이다 — 읽는 쪽은 교체가 끝나기 전까지 이전 판을 본다.
+                    cur.execute(f"CREATE OR REPLACE TABLE {qualified} AS SELECT * FROM {incoming}")
+                else:
+                    # BY NAME: 컬럼 «이름» 으로 맞춘다. 위에서 집합이 같음을 확인했으므로
+                    # 순서가 달라도 어긋나지 않는다.
+                    cur.execute(f"INSERT INTO {qualified} BY NAME SELECT * FROM {incoming}")
+            finally:
+                cur.execute(f"REMOVE '{remote}'")
+        finally:
+            cur.close()
+            con.close()
 
     out = {"table": full, "rows": len(rows), "mode": mode, "created": not exists}
     if dropped:

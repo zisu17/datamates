@@ -1,11 +1,15 @@
-# Superset 이미지에 추가로 넣는 것 — 질의 경로에 필요한 두 개뿐이다.
+# Superset 이미지에 추가로 넣는 것 — 질의 경로에 필요한 것뿐이다.
 #
-# duckdb 버전은 datamates/requirements.txt 와 **같은 핀**이어야 한다.
-# 플랫폼(미리보기·통계)과 Superset(차트)이 서로 다른 DuckDB 로 같은 테이블을 읽으면
-# 타임존·소수 정밀도·NULL 정렬에서 값이 어긋날 수 있다 (설계서 리스크 2).
-# 한쪽을 올릴 때 반드시 양쪽을 같이 올린다.
-duckdb==1.5.5
-duckdb-engine==0.17.0
+# Databricks 드라이버는 앱·dbt 와 **다른 버전 줄**을 쓴다. Superset 5.0.0 이 SQLAlchemy 1.4 에
+# 묶여 있어서, SQLAlchemy 2 용인 databricks-sqlalchemy 2.x 를 못 쓴다. 1.x 줄이 1.4 용이다
+# (0단계에서 같은 조합으로 붙는 것을 확인했다 — docs/design/phase0/README.md).
+# 커넥터는 앱(datamates/requirements.txt)과 같은 버전으로 맞춘다.
+databricks-sqlalchemy==1.0.5
+databricks-sql-connector==4.11.0
+
+# Superset 5.0.0 은 marshmallow 4 에서 기동하지 못한다(Field 에 minLength 를 넘겨 TypeError).
+# Superset 이 범위를 적지 않아 새로 빌드하면 4.x 가 깔리므로 여기서 막는다.
+marshmallow>=3.18,<4
 
 # 메타DB(Postgres) 드라이버. apache/superset:5.0.0 이미지에는 들어 있지 않다
 # (기대와 다른 부분이다 — 없으면 `superset db upgrade` 가 ModuleNotFoundError 로 죽는다).
