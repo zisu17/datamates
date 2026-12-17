@@ -1,0 +1,360 @@
+{
+ "db_sha256": "be98591c197c11499b40ade1fe276bec13164c2548ee6cf588b8843d10b7a043",
+ "tables": {
+  "customers": {
+   "rows": 99441,
+   "columns": {
+    "customer_id": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 99441,
+     "len_sum": 3182112
+    },
+    "customer_unique_id": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 96096,
+     "len_sum": 3182112
+    },
+    "customer_zip_code_prefix": {
+     "type": "INTEGER",
+     "nulls": 0,
+     "distinct": 14994,
+     "sum": 3494105610,
+     "min": 1003,
+     "max": 99990
+    },
+    "customer_city": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 4119,
+     "len_sum": 1028664
+    },
+    "customer_state": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 27,
+     "len_sum": 198882
+    }
+   }
+  },
+  "order_items": {
+   "rows": 112650,
+   "columns": {
+    "order_id": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 98666,
+     "len_sum": 3604800
+    },
+    "order_item_id": {
+     "type": "INTEGER",
+     "nulls": 0,
+     "distinct": 21,
+     "sum": 134936,
+     "min": 1,
+     "max": 21
+    },
+    "product_id": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 32951,
+     "len_sum": 3604800
+    },
+    "seller_id": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 3095,
+     "len_sum": 3604800
+    },
+    "shipping_limit_date": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 93318,
+     "len_sum": 2140350
+    },
+    "price": {
+     "type": "REAL",
+     "nulls": 0,
+     "distinct": 5968,
+     "sum": 13591643.7,
+     "min": 0.85,
+     "max": 6735.0
+    },
+    "freight_value": {
+     "type": "REAL",
+     "nulls": 0,
+     "distinct": 6999,
+     "sum": 2251909.54,
+     "min": 0.0,
+     "max": 409.68
+    }
+   }
+  },
+  "order_payments": {
+   "rows": 103886,
+   "columns": {
+    "order_id": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 99440,
+     "len_sum": 3324352
+    },
+    "payment_sequential": {
+     "type": "INTEGER",
+     "nulls": 0,
+     "distinct": 29,
+     "sum": 113514,
+     "min": 1,
+     "max": 29
+    },
+    "payment_type": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 5,
+     "len_sum": 1019197
+    },
+    "payment_installments": {
+     "type": "INTEGER",
+     "nulls": 0,
+     "distinct": 24,
+     "sum": 296423,
+     "min": 0,
+     "max": 24
+    },
+    "payment_value": {
+     "type": "REAL",
+     "nulls": 0,
+     "distinct": 29077,
+     "sum": 16008872.12,
+     "min": 0.0,
+     "max": 13664.08
+    }
+   }
+  },
+  "order_reviews": {
+   "rows": 99224,
+   "columns": {
+    "review_id": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 98410,
+     "len_sum": 3175168
+    },
+    "order_id": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 98673,
+     "len_sum": 3175168
+    },
+    "review_score": {
+     "type": "INTEGER",
+     "nulls": 0,
+     "distinct": 5,
+     "sum": 405471,
+     "min": 1,
+     "max": 5
+    },
+    "review_comment_title": {
+     "type": "TEXT",
+     "nulls": 87656,
+     "distinct": 4527,
+     "len_sum": 138180
+    },
+    "review_comment_message": {
+     "type": "TEXT",
+     "nulls": 58247,
+     "distinct": 36159,
+     "len_sum": 2812566
+    },
+    "review_creation_date": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 636,
+     "len_sum": 1885256
+    },
+    "review_answer_timestamp": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 98248,
+     "len_sum": 1885256
+    }
+   }
+  },
+  "orders": {
+   "rows": 99441,
+   "columns": {
+    "order_id": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 99441,
+     "len_sum": 3182112
+    },
+    "customer_id": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 99441,
+     "len_sum": 3182112
+    },
+    "order_status": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 8,
+     "len_sum": 893323
+    },
+    "order_purchase_timestamp": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 98875,
+     "len_sum": 1889379
+    },
+    "order_approved_at": {
+     "type": "TEXT",
+     "nulls": 160,
+     "distinct": 90733,
+     "len_sum": 1886339
+    },
+    "order_delivered_carrier_date": {
+     "type": "TEXT",
+     "nulls": 1783,
+     "distinct": 81018,
+     "len_sum": 1855502
+    },
+    "order_delivered_customer_date": {
+     "type": "TEXT",
+     "nulls": 2965,
+     "distinct": 95664,
+     "len_sum": 1833044
+    },
+    "order_estimated_delivery_date": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 459,
+     "len_sum": 1889379
+    }
+   }
+  },
+  "product_category_name_translation": {
+   "rows": 71,
+   "columns": {
+    "product_category_name": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 71,
+     "len_sum": 1205
+    },
+    "product_category_name_english": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 71,
+     "len_sum": 1141
+    }
+   }
+  },
+  "products": {
+   "rows": 32951,
+   "columns": {
+    "product_id": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 32951,
+     "len_sum": 1054432
+    },
+    "product_category_name": {
+     "type": "TEXT",
+     "nulls": 610,
+     "distinct": 73,
+     "len_sum": 483778
+    },
+    "product_name_lenght": {
+     "type": "REAL",
+     "nulls": 610,
+     "distinct": 66,
+     "sum": 1567793.0,
+     "min": 5.0,
+     "max": 76.0
+    },
+    "product_description_lenght": {
+     "type": "REAL",
+     "nulls": 610,
+     "distinct": 2960,
+     "sum": 24950929.0,
+     "min": 4.0,
+     "max": 3992.0
+    },
+    "product_photos_qty": {
+     "type": "REAL",
+     "nulls": 610,
+     "distinct": 19,
+     "sum": 70794.0,
+     "min": 1.0,
+     "max": 20.0
+    },
+    "product_weight_g": {
+     "type": "REAL",
+     "nulls": 2,
+     "distinct": 2204,
+     "sum": 75007492.0,
+     "min": 0.0,
+     "max": 40425.0
+    },
+    "product_length_cm": {
+     "type": "REAL",
+     "nulls": 2,
+     "distinct": 99,
+     "sum": 1015326.0,
+     "min": 7.0,
+     "max": 105.0
+    },
+    "product_height_cm": {
+     "type": "REAL",
+     "nulls": 2,
+     "distinct": 102,
+     "sum": 558079.0,
+     "min": 2.0,
+     "max": 105.0
+    },
+    "product_width_cm": {
+     "type": "REAL",
+     "nulls": 2,
+     "distinct": 95,
+     "sum": 764309.0,
+     "min": 6.0,
+     "max": 118.0
+    }
+   }
+  },
+  "sellers": {
+   "rows": 3095,
+   "columns": {
+    "seller_id": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 3095,
+     "len_sum": 99040
+    },
+    "seller_zip_code_prefix": {
+     "type": "INTEGER",
+     "nulls": 0,
+     "distinct": 2246,
+     "sum": 99940829,
+     "min": 1001,
+     "max": 99730
+    },
+    "seller_city": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 611,
+     "len_sum": 31467
+    },
+    "seller_state": {
+     "type": "TEXT",
+     "nulls": 0,
+     "distinct": 23,
+     "len_sum": 6190
+    }
+   }
+  }
+ },
+ "note": "글자 컬럼의 최소·최대 값은 원본 데이터 그대로라 싣지 않는다. 값 대조는 examples/olist/verify_parity.py 가 양쪽을 직접 재서 한다."
+}

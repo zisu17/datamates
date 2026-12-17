@@ -1,0 +1,46 @@
+{
+ "ok": true,
+ "mode": "db",
+ "definition": {
+  "name": "olist_sales",
+  "revision": 12,
+  "path": "semantic-definitions/definitions/olist/sales.ossie.yaml"
+ },
+ "problems": [],
+ "notes": [],
+ "pending": [],
+ "samples": [
+  "orders.order_count (approved): 98207",
+  "orders.avg_delivery_days (draft): 12.496848761272934",
+  "orders.all_order_count (approved): 99441",
+  "orders.failed_order_count (approved): 1234",
+  "orders.failed_order_rate (approved): 1.2409368369183738",
+  "orders.avg_delivery_days_exact (approved): 12.558211314254287",
+  "orders.delivery_judged_order_count (approved): 96470",
+  "orders.late_delivery_rate (approved): 6.7730900798175595",
+  "orders.late_order_count (approved): 6534",
+  "order_items.item_count (approved): 112650",
+  "order_items.item_price_total (approved): 13591643.7",
+  "order_items.item_freight_total (approved): 2251909.54",
+  "customers.customer_count (approved): 96096",
+  "products.product_count (approved): 32951",
+  "sellers.seller_count (approved): 3095",
+  "order_payments.payment_amount (approved): 16008872.12",
+  "order_payments.payment_count (approved): 103886",
+  "order_payments.avg_installments (approved): 2.853348863176944",
+  "order_reviews.review_count (approved): 99224",
+  "order_reviews.average_review_score (approved): 4.08642062404257",
+  "order_reviews.complaint_review_rate (approved): 14.688986535515602",
+  "order_reviews.avg_review_answer_days (approved): 3.148987614373651",
+  "order_lines.revenue (approved): 13494400.74",
+  "order_lines.freight (approved): 2241126.29",
+  "order_lines.purchasing_customers (approved): 94983",
+  "order_lines.same_state_item_rate (approved): 36.17931646693298",
+  "order_lines.shipping_limit_on_time_rate (approved): 94.01557565317255",
+  "review_lines.avg_review_score (approved): 4.155716524320005"
+ ],
+ "uncovered": {
+  "tables": [],
+  "columns": {}
+ }
+}
