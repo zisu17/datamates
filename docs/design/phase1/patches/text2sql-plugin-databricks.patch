@@ -1,0 +1,73 @@
+diff --git a/README.md b/README.md
+index 3a89dc2..eb0ec91 100644
+--- a/README.md
++++ b/README.md
+@@ -54,6 +54,14 @@ sh /path/to/text2sql-plugin/scripts/t2s setup
+ uv pip install --python '/path/from/setup/bin/python' 'psycopg[binary]'
+ ```
+ 
++Databricks SQL 창고는 `databricks://token:토큰@호스트?http_path=/sql/1.0/warehouses/창고ID&catalog=카탈로그&schema=스키마` 형식의 주소를 사용합니다. `DB_SCHEMA`도 같은 스키마로 맞춥니다. 드라이버는 같은 방법으로 설치합니다.
++
++```bash
++uv pip install --python '/path/from/setup/bin/python' 'databricks-sqlalchemy>=2,<3'
++```
++
++토큰은 SQL 권한을 "Restricted query"로 만든 것을 씁니다. 이 토큰으로 붙으면 접속 자체가 읽기 전용이라 쓰기 SQL을 Databricks가 거절합니다. 실행 시간 제한(`QUERY_TIMEOUT`)은 `SET STATEMENT_TIMEOUT`으로 겁니다.
++
+ 원격 DB를 사용하는 Codex 실행 환경에는 네트워크 접근도 필요합니다.
+ 
+ ## Graph MCP 연결
+diff --git a/t2s/db.py b/t2s/db.py
+index 601cac4..e1b756a 100644
+--- a/t2s/db.py
++++ b/t2s/db.py
+@@ -184,6 +184,10 @@ class Database:
+                 yield
+             finally:
+                 raw.set_progress_handler(None, 0)
++        elif self.dialect == "databricks":
++            # 초 단위 정수만 받는다. 세션 설정이라 접속을 다시 쓰면 남지만, 실행할 때마다 새로 건다
++            conn.exec_driver_sql(f"SET STATEMENT_TIMEOUT = {max(1, int(self.timeout_s))}")
++            yield
+         else:
+             yield  # ponytail: 제한 없음. MySQL max_execution_time 등은 대상 DB 가 생기면 추가
+ 
+diff --git a/tests/test_db.py b/tests/test_db.py
+index fc6f45b..955132f 100644
+--- a/tests/test_db.py
++++ b/tests/test_db.py
+@@ -58,3 +58,21 @@ def test_postgres_read_only():
+ def test_type_family():
+     names = ("TIMESTAMP WITH TIME ZONE", "TIMESTAMP", "DATE", "BIGINT", "NUMERIC(10, 2)", "DOUBLE PRECISION", "VARCHAR(20)", "BYTEA")
+     assert [type_family(n) for n in names] == ["DateTimeTz", "DateTime", "Date", "Integer", "Decimal", "Float", "String", "unknown"]
++
++
++def test_databricks_time_limit_sets_statement_timeout():
++    """Databricks 는 세션 설정으로 실행 시간을 제한한다. 초 단위 정수이고 0 이 되지 않는다(0 은 제한 없음)."""
++    from t2s.db import Database
++
++    class Conn:
++        sent = []
++
++        def exec_driver_sql(self, sql):
++            self.sent.append(sql)
++
++    for timeout_s, want in ((30.0, 30), (0.3, 1)):
++        conn = Conn()
++        conn.sent = []
++        with Database(url="sqlite://", dialect_override="databricks", timeout_s=timeout_s)._time_limit(conn):
++            pass
++        assert conn.sent == [f"SET STATEMENT_TIMEOUT = {want}"]
+diff --git a/tests/test_engine.py b/tests/test_engine.py
+index dfe4e65..bf9acbf 100644
+--- a/tests/test_engine.py
++++ b/tests/test_engine.py
+@@ -242,6 +242,8 @@ def test_joins_and_dates():
+     assert rows(con, m, ["avg_delivery_days"], allow_draft=True) == [(4.75,)]
+     pg = " ".join(m.compile(["avg_delivery_days"], allow_draft=True, dialect="postgres").split())
+     assert "CAST(orders.order_delivered_customer_date AS DATE) - CAST(orders.order_purchase_timestamp AS DATE)" in pg
++    dbx = " ".join(m.compile(["avg_delivery_days"], allow_draft=True, dialect="databricks").split())
++    assert "DATEDIFF( DAY, CAST(orders.order_purchase_timestamp AS DATE), CAST(orders.order_delivered_customer_date AS DATE) )" in dbx
+ 
+ 
+ def test_query_timeout(tmp_path):

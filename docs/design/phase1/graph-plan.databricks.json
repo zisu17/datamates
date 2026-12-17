@@ -1,0 +1,19 @@
+{
+  "tenant": "olist_dbx",
+  "model": "olist_sales",
+  "version_id": "2aae6c0c254a6ea9be195f7005719e9fe8e9c61ecbff2962f2aa58f70fbffc4c",
+  "nodes": {
+    "Model": 1,
+    "Dataset": 10,
+    "Field": 63,
+    "Table": 8,
+    "Column": 47,
+    "Metric": 28
+  },
+  "relationships": {
+    "HAS": 148,
+    "DERIVED_FROM": 150,
+    "JOINS": 9
+  },
+  "diagnostics": []
+}

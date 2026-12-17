@@ -1,0 +1,12 @@
+# 값은 전부 환경변수에서 읽는다. 이 파일에 토큰을 적지 않는다.
+olist:
+  target: dbx
+  outputs:
+    dbx:
+      type: databricks
+      catalog: "{{ env_var('DATABRICKS_CATALOG', 'olist') }}"
+      schema: silver
+      host: "{{ env_var('DATABRICKS_HOST') }}"
+      http_path: "{{ env_var('DATABRICKS_HTTP_PATH') }}"
+      token: "{{ env_var('DATABRICKS_TOKEN') }}"
+      threads: 4
