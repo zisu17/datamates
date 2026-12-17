@@ -48,6 +48,8 @@
 
 **2단계 결과:** DataMates가 DuckDB 대신 Databricks를 본다. 수집·모델·계보·파이프라인·품질·분석·홈 화면의 기준이 모두 통과했다(파이프라인의 행 수 표시만 빈칸). 컴포즈에서 MinIO·Iceberg REST가 빠졌고 이미지는 `2.0.0`이다. 자세한 내용은 [phase2/README.md](phase2/README.md)에 있다.
 
+**3단계 결과:** 그래프가 dbt 계보(`BUILT_FROM`)로 Bronze부터 Gold까지 이어졌다. Bronze 컬럼을 물어도 영향 지표가 나오고, Silver 컬럼 이름을 바꾸면 게시가 막히고 DataMates 홈에 경고가 뜬다. 시험용 Neo4j에서 확인했고, 다른 두 저장소의 변경은 패치로 있다. 자세한 내용은 [phase3/README.md](phase3/README.md)에 있다.
+
 ---
 
 ## 1. AS-IS: 지금 구조
@@ -810,6 +812,8 @@ flowchart LR
 | 보안 | `.env`가 `.gitignore`에 있다. 토큰이 저장소·이미지·DAG 파일에 없다 |
 
 ### 3단계 — 그래프 통합 (3~5일)
+
+**2026-12-17에 실행했다. 기준 8개 중 7개를 이 컴퓨터의 시험용 Neo4j에서 확인했다. CI는 워크플로만 쓰고 GitHub 러너에서는 아직 돌리지 않았다.** 물리 계보 게시는 파이프라인 뒤 자동이 아니라 손으로 한다(DataMates는 어긋남 확인·표시만). 결과는 [phase3/README.md](phase3/README.md)에 있다.
 
 | 할 일 | 저장소 |
 |---|---|

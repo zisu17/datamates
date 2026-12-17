@@ -81,6 +81,8 @@ docker compose --env-file .env -f docker/compose.yml -f docker/compose.superset.
 
 Airflow는 첫 실행 때 메타데이터 데이터베이스를 초기화하므로 준비에 시간이 걸릴 수 있습니다. Data Mates는 기동할 때 Superset에 Databricks 연결(`Data Mates 웨어하우스 (Databricks)`)을 만들거나 갱신합니다.
 
+시맨틱 그래프(Graph MCP 서버)를 쓰면 `.env`에 `DATAMATES_GRAPH_URL`과 `DATAMATES_GRAPH_TOKEN`을 넣습니다. 홈 화면이 «시맨틱 정의가 읽는 컬럼이 창고에 아직 있는가»를 확인하고, 어긋나면 맨 위에 경고를 띄웁니다. 비우면 이 확인을 건너뜁니다.
+
 ## 호스트에서 애플리케이션 개발
 
 코드 변경을 자동으로 반영하려면 Data Mates 컨테이너만 중지하고 호스트 개발 서버를 실행합니다.

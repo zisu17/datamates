@@ -1,0 +1,442 @@
+diff --git a/README.md b/README.md
+index a544272..74e80fb 100644
+--- a/README.md
++++ b/README.md
+@@ -46,6 +46,17 @@ Railway에서는 `Dockerfile`로 HTTP 앱을 실행하고 Neo4j AuraDB에 TLS로
+ | `graph_get_column_impact` | 물리 컬럼 변경 영향 후보 |
+ | `graph_list_join_rules` | 선언된 조인 규칙과 상태 |
+ | `graph_find_join_path` | 데이터셋 사이의 승인된 최단 조인 경로. 없으면 승인 전 연결로 가는 경로도 함께 알려 준다. 안내용이다 |
++| `graph_get_table_lineage` | 물리 테이블의 상류(만드는 데 쓴 표)와 하류(이 표로 만든 표). dbt 계보(`BUILT_FROM`)를 깊이 1~8로 따라간다 |
++
++`graph_get_column_impact`는 `BUILT_FROM`도 따라갑니다. Bronze 컬럼을 넣으면 그 컬럼으로 만든 Silver 컬럼의 지표까지 찾고, 그런 항목에 `through`(거쳐 간 컬럼)를 붙입니다. 창고에서 사라진 컬럼이면 `column.removed_at`이 붙습니다. `BUILT_FROM`이 없는 그래프에서는 응답이 예전과 같습니다.
++
++LLM이 아닌 클라이언트(Data Mates)는 같은 조회를 `POST /read/{이름}`으로 부릅니다. `/mcp`와 같은 토큰·Host 허용 목록을 거칩니다. 본문은 인자 이름을 키로 한 JSON입니다.
++
++| 경로 | 같은 조회 |
++|---|---|
++| `POST /read/column-impact` | `graph_get_column_impact` |
++| `POST /read/table-lineage` | `graph_get_table_lineage` |
++| `POST /read/definition-columns` | 활성 정의가 읽는 물리 컬럼 전부와 그 위의 필드·지표. 창고와 견주어 어긋남을 찾는 데 쓴다(MCP 도구는 아니다) |
+ 
+ 정의 검색은 기본으로 후보 1건을 반환합니다. 후보가 충분하지 않고 `has_more`가 참이면 `limit`(최대 50)을 높여 다시 조회합니다. 성공한 도구 호출의 JSON은 `structuredContent`에서 읽습니다. 오류 메시지는 `content`에 들어갑니다.
+ 
+@@ -67,6 +78,11 @@ GitHub Actions의 이미지 게시는 `uv sync --frozen`과 이 단위 테스트
+ 
+ ## 변경 사항
+ 
++### 0.5.0
++
++- `graph_get_table_lineage`를 추가했습니다. `graph_get_column_impact`가 `BUILT_FROM`을 따라갑니다. 이 관계는 semantic-definitions의 게시기에 `--lineage`를 주어 게시해야 생깁니다.
++- `POST /read/column-impact`, `/read/table-lineage`, `/read/definition-columns`를 추가했습니다.
++
+ ### 0.4.0 (깨지는 변경)
+ 
+ - 모델 전체를 주던 `GET /snapshot`을 지웠습니다. 정의가 커지면 명령마다 모델 전체를 받을 수 없기 때문입니다. `t2s`는 `POST /definition`으로 명령이 쓰는 데이터셋과 그 사이 연결 경로만 받습니다. text2sql-plugin 0.6.x 이하는 이 서버에서 `graph_unavailable`로 실패하므로 플러그인을 0.7.0 이상으로 올립니다. 배포는 이 서버를 먼저, 플러그인을 다음에 합니다.
+diff --git a/pyproject.toml b/pyproject.toml
+index 520295b..a2ab235 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,6 +1,6 @@
+ [project]
+ name = "text2sql-graph-mcp"
+-version = "0.4.0"
++version = "0.5.0"
+ description = "Read-only MCP access to the Text2SQL metadata graph"
+ requires-python = ">=3.11"
+ dependencies = ["mcp>=2,<3", "neo4j>=6,<7", "starlette>=1,<2", "uvicorn>=0.30,<1"]
+diff --git a/src/text2sql_mcp/graph_repository.py b/src/text2sql_mcp/graph_repository.py
+index a77dbb7..e773f45 100644
+--- a/src/text2sql_mcp/graph_repository.py
++++ b/src/text2sql_mcp/graph_repository.py
+@@ -30,6 +30,8 @@ DEFINITION_LIMIT = 1024 * 1024  # a scoped definition is read by t2s, never by a
+ INDEX_VERSIONS = 8  # ponytail: oldest-first eviction, an LRU if many models are served at once
+ # Same as the text2sql plugin's engine.MAX_HOPS: t2s only follows join paths this long. Keep the two in sync.
+ MAX_HOPS = 4
++# Physical BUILT_FROM chains (Bronze -> Silver -> Gold, a few marts deep). Also the table lineage depth cap.
++MAX_BUILD_DEPTH = 8
+ _REF = re.compile(r"\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)\b")
+ # Tables a SQL-source dataset reads. t2s only accepts one flat SELECT over FROM/JOIN table names there.
+ _QUERY_TABLE = re.compile(r"\b(?:FROM|JOIN)\s+([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*){0,2})", re.I)
+@@ -492,33 +494,102 @@ class GraphRepository:
+             scope = self._scope(tx, model)
+             p = {**scope, "source_id": source_id, "catalog": catalog,
+                  "schema": schema, "table": table, "column": column}
+-            _one(_rows(tx, """
++            found = _one(_rows(tx, """
+                 MATCH (c:Column {tenant:$tenant,source_id:$source_id,catalog:$catalog,
+                                  schema:$schema,table:$table,name:$column})
+-                RETURN c.name AS name
++                RETURN c.name AS name, toString(c.removed_at) AS removed_at
+             """, **p), "column")
+-            rows = _rows(tx, """
+-                MATCH (m:Metric {tenant:$tenant,model:$model,version:$version})
+-                      -[r:DERIVED_FROM]->(f:Field {tenant:$tenant,model:$model,version:$version})
+-                      -[:DERIVED_FROM]->(c:Column {tenant:$tenant,source_id:$source_id,
+-                          catalog:$catalog,schema:$schema,table:$table,name:$column})
+-                RETURN m.dataset AS dataset, m.ref AS metric, m.status AS status,
+-                       f.ref AS field, r.roles AS roles, r.role AS role
+-                ORDER BY dataset,metric,field
++            # A field reads the column itself or, through BUILT_FROM, a column built from it: a Bronze
++            # column reaches the metrics of the Silver column dbt makes from it. Without BUILT_FROM edges
++            # only the zero-length path matches, so older graphs answer exactly as before.
++            rows = _rows(tx, f"""
++                MATCH (target:Column {{tenant:$tenant,source_id:$source_id,catalog:$catalog,
++                                       schema:$schema,table:$table,name:$column}})
++                MATCH (m:Metric {{tenant:$tenant,model:$model,version:$version}})
++                      -[r:DERIVED_FROM]->(f:Field {{tenant:$tenant,model:$model,version:$version}})
++                      -[:DERIVED_FROM]->(c:Column {{tenant:$tenant}})-[:BUILT_FROM*0..{MAX_BUILD_DEPTH}]->(target)
++                RETURN DISTINCT m.dataset AS dataset, m.ref AS metric, m.status AS status,
++                       f.ref AS field, r.roles AS roles, r.role AS role,
++                       CASE WHEN c = target THEN null ELSE c.source_id END AS source_id,
++                       c.catalog AS catalog, c.schema AS schema, c.table AS table, c.name AS through
++                ORDER BY dataset,metric,field,through
+             """, **p)
+             impacts = []
+             for row in rows:
+                 roles = _roles(row)
+                 # A field that is both a value and a join key changes the value and the row set.
+-                impacts.append({"dataset": row["dataset"], "metric": row["metric"],
+-                                "status": row["status"], "field": row["field"], "roles": roles,
+-                                "impact": "value" if any(r != "join" for r in roles) else "row_set_candidate",
+-                                "row_set_candidate": "join" in roles})
+-            return {**self._metadata(scope),
+-                    "column": {k: p[k] for k in ("source_id", "catalog", "schema", "table", "column")},
+-                    "impacts": impacts}
++                item = {"dataset": row["dataset"], "metric": row["metric"],
++                        "status": row["status"], "field": row["field"], "roles": roles,
++                        "impact": "value" if any(r != "join" for r in roles) else "row_set_candidate",
++                        "row_set_candidate": "join" in roles}
++                if row.get("source_id") is not None:  # reached through a column built from this one
++                    item["through"] = column_key({**row, "column": row["through"]})
++                impacts.append(item)
++            target = {k: p[k] for k in ("source_id", "catalog", "schema", "table", "column")}
++            if found.get("removed_at"):  # the warehouse dropped it; the graph keeps it for impact questions
++                target["removed_at"] = found["removed_at"]
++            return {**self._metadata(scope), "column": target, "impacts": impacts}
+         return self._read(work)
+ 
++    def get_table_lineage(self, source_id: str, catalog: str, schema: str, table: str,
++                          depth: int = 3, model: str | None = None) -> dict:
++        """Tables this table is built from (upstream) and built into (downstream), BUILT_FROM hops away."""
++        if not isinstance(depth, int) or not 1 <= depth <= MAX_BUILD_DEPTH:
++            raise GraphError("INVALID_INPUT", f"depth must be an integer from 1 to {MAX_BUILD_DEPTH}")
++
++        def work(tx: Any) -> dict:
++            scope = self._scope(tx, model)
++            p = {"tenant": scope["tenant"], "source_id": source_id, "catalog": catalog,
++                 "schema": schema, "table": table}
++            _one(_rows(tx, """
++                MATCH (t:Table {tenant:$tenant,source_id:$source_id,catalog:$catalog,schema:$schema,name:$table})
++                RETURN t.name AS name
++            """, **p), "table")
++            out = {}
++            # depth is a validated integer: Cypher takes no parameter in a variable-length bound.
++            for side, pattern in (("upstream", f"(t)-[:BUILT_FROM*1..{depth}]->(o:Table)"),
++                                  ("downstream", f"(o:Table)-[:BUILT_FROM*1..{depth}]->(t)")):
++                out[side] = [{"source_id": row["source_id"], "catalog": row["catalog"], "schema": row["schema"],
++                              "table": row["table"], "depth": row["depth"], "dbt_name": row["dbt_name"]}
++                             for row in _rows(tx, f"""
++                    MATCH (t:Table {{tenant:$tenant,source_id:$source_id,catalog:$catalog,
++                                     schema:$schema,name:$table}})
++                    MATCH path = {pattern}
++                    RETURN o.source_id AS source_id, o.catalog AS catalog, o.schema AS schema,
++                           o.name AS table, o.dbt_name AS dbt_name, min(length(path)) AS depth
++                    ORDER BY depth, schema, table
++                """, **p)]
++            return {**self._metadata(scope), "table": {k: p[k] for k in
++                                                       ("source_id", "catalog", "schema", "table")}, **out}
++        return self._read(work)
++
++    def get_definition_columns(self, model: str | None = None) -> dict:
++        """Every physical column the active definition reads, with the fields and metrics on it.
++
++        For clients that check the warehouse against the definition (Data Mates after a pipeline run):
++        a column listed here but absent from the warehouse breaks the fields and metrics listed with it.
++        """
++        def work(tx: Any) -> dict:
++            scope = self._scope(tx, model)
++            rows = _rows(tx, """
++                MATCH (f:Field {tenant:$tenant,model:$model,version:$version})-[:DERIVED_FROM]->(c:Column {tenant:$tenant})
++                OPTIONAL MATCH (m:Metric {tenant:$tenant,model:$model,version:$version})-[:DERIVED_FROM]->(f)
++                RETURN c.source_id AS source_id, c.catalog AS catalog, c.schema AS schema, c.table AS table,
++                       c.name AS column, toString(c.removed_at) AS removed_at, collect(DISTINCT f.ref) AS fields,
++                       collect(DISTINCT CASE WHEN m IS NULL THEN null
++                                             ELSE {dataset:m.dataset, metric:m.ref, status:m.status} END) AS metrics
++                ORDER BY schema, table, column
++            """, **scope)
++            columns = []
++            for row in rows:
++                item = {**column_key(row), "fields": sorted(row["fields"]),
++                        "metrics": sorted(row["metrics"], key=lambda x: (x["dataset"] or "", x["metric"]))}
++                if row["removed_at"]:
++                    item["removed_at"] = row["removed_at"]
++                columns.append(item)
++            return {**self._metadata(scope), "columns": columns}
++        return self._read(work, limit=DEFINITION_LIMIT)
++
+     def list_join_rules(self, dataset: str | None = None,
+                         model: str | None = None) -> dict:
+         def work(tx: Any) -> dict:
+diff --git a/src/text2sql_mcp/http_app.py b/src/text2sql_mcp/http_app.py
+index 1735b77..e3d793b 100644
+--- a/src/text2sql_mcp/http_app.py
++++ b/src/text2sql_mcp/http_app.py
+@@ -56,6 +56,43 @@ async def _definition(scope: Scope, receive: Receive) -> Response:
+                             status_code=_STATUS.get(error.code, 500))
+ 
+ 
++# POST /read/{name}: the same reads as some MCP tools, for clients that are not LLMs (Data Mates).
++# name -> (repository method, allowed body keys). Body values are strings except `depth`.
++_READS = {
++    "column-impact": ("get_column_impact", {"source_id", "catalog", "schema", "table", "column", "model"}),
++    "table-lineage": ("get_table_lineage", {"source_id", "catalog", "schema", "table", "depth", "model"}),
++    "definition-columns": ("get_definition_columns", {"model"}),
++}
++
++
++async def _read(scope: Scope, receive: Receive) -> Response:
++    if scope["method"] != "POST":
++        return PlainTextResponse("Method Not Allowed", status_code=405, headers={"Allow": "POST"})
++    name = scope["path"][len("/read/"):]
++    if name not in _READS:
++        return JSONResponse({"error": {"code": "NOT_FOUND", "message": f"Unknown read: {name}"}}, status_code=404)
++    method, allowed = _READS[name]
++    try:
++        body = await Request(scope, receive).json()
++    except ValueError:
++        body = None
++    if not isinstance(body, dict) or not set(body) <= allowed or not all(
++            (isinstance(v, int) and not isinstance(v, bool)) if k == "depth" else
++            (isinstance(v, str) and 0 < len(v) <= 200) for k, v in body.items()):
++        return JSONResponse({"error": {"code": "INVALID_INPUT", "message": (
++            f"Body must be a JSON object with keys from {sorted(allowed)}; depth is an integer, "
++            "the rest are names")}}, status_code=400)
++    try:
++        result = await run_in_threadpool(getattr(repository(), method), **body)
++        return JSONResponse(result, headers={"Cache-Control": "no-store"})
++    except TypeError:  # a required key is missing
++        return JSONResponse({"error": {"code": "INVALID_INPUT", "message": "A required key is missing"}},
++                            status_code=400)
++    except GraphError as error:
++        return JSONResponse({"error": {"code": error.code, "message": error.args[0]}},
++                            status_code=_STATUS.get(error.code, 500))
++
++
+ class BearerAuth:
+     """Require one exact Bearer token on every endpoint except the health check."""
+ 
+@@ -87,11 +124,13 @@ class BearerAuth:
+                                     headers={"WWW-Authenticate": "Bearer"})(scope, receive, send)
+             return
+         path = scope.get("path", "")
+-        if path == "/definition" or path.startswith("/definition/"):
++        json_route = _definition if path == "/definition" or path.startswith("/definition/") else (
++            _read if path.startswith("/read/") else None)
++        if json_route is not None:
+             if not self._host_allowed(scope):  # same allow-list as TransportSecuritySettings on /mcp
+                 await PlainTextResponse("Invalid Host header", status_code=421)(scope, receive, send)
+                 return
+-            await (await _definition(scope, receive))(scope, receive, send)
++            await (await json_route(scope, receive))(scope, receive, send)
+             return
+         await self.app(scope, receive, send)
+ 
+diff --git a/src/text2sql_mcp/server.py b/src/text2sql_mcp/server.py
+index 44b43f7..d61c909 100644
+--- a/src/text2sql_mcp/server.py
++++ b/src/text2sql_mcp/server.py
+@@ -75,11 +75,26 @@ def graph_get_metric_lineage(dataset: str, metric: str,
+ @mcp.tool(structured_output=True)
+ def graph_get_column_impact(source_id: str, catalog: str, schema: str,
+                             table: str, column: str, model: str | None = None) -> GraphToolResult:
+-    """Find metrics affected by a fully qualified physical column."""
++    """Find metrics affected by a fully qualified physical column.
++
++    Follows BUILT_FROM: a source (e.g. Bronze) column also reaches the metrics of the columns built from
++    it, each marked with `through`. A column the warehouse dropped carries `removed_at`.
++    """
+     return _call(repository().get_column_impact, source_id=source_id, catalog=catalog,
+                  schema=schema, table=table, column=column, model=model)
+ 
+ 
++@mcp.tool(structured_output=True)
++def graph_get_table_lineage(source_id: str, catalog: str, schema: str, table: str,
++                            depth: int = 3, model: str | None = None) -> GraphToolResult:
++    """List the tables a physical table is built from (upstream) and built into (downstream).
++
++    Follows dbt's BUILT_FROM edges up to `depth` hops (1-8); each table reports its nearest `depth`.
++    """
++    return _call(repository().get_table_lineage, source_id=source_id, catalog=catalog,
++                 schema=schema, table=table, depth=depth, model=model)
++
++
+ @mcp.tool(structured_output=True)
+ def graph_list_join_rules(dataset: str | None = None, model: str | None = None) -> GraphToolResult:
+     """List declared dataset joins and their status and cardinality claim."""
+diff --git a/tests/test_graph_tools.py b/tests/test_graph_tools.py
+index 535d873..a7e5759 100644
+--- a/tests/test_graph_tools.py
++++ b/tests/test_graph_tools.py
+@@ -14,7 +14,7 @@ from text2sql_mcp.server import mcp
+ EXPECTED_TOOLS = {
+     "graph_list_models", "graph_search_definitions", "graph_get_dataset",
+     "graph_get_metric_lineage", "graph_get_column_impact", "graph_list_join_rules",
+-    "graph_find_join_path",
++    "graph_find_join_path", "graph_get_table_lineage",
+ }
+ 
+ 
+diff --git a/tests/test_http_app.py b/tests/test_http_app.py
+index 0511def..f4b130a 100644
+--- a/tests/test_http_app.py
++++ b/tests/test_http_app.py
+@@ -80,7 +80,7 @@ class HTTPAppTest(unittest.TestCase):
+                                                "method": "tools/list"}, headers=mcp_headers)
+             self.assertEqual(listed.status_code, 200)
+             names = {tool["name"] for tool in listed.json()["result"]["tools"]}
+-            self.assertEqual(len(names), 7)
++            self.assertEqual(len(names), 8)
+             self.assertNotIn("graph_get_model_snapshot", names)
+             repo = FakeRepository()
+             with patch("text2sql_mcp.server.repository", return_value=repo):
+diff --git a/tests/test_table_lineage.py b/tests/test_table_lineage.py
+new file mode 100644
+index 0000000..8ddc103
+--- /dev/null
++++ b/tests/test_table_lineage.py
+@@ -0,0 +1,122 @@
++"""BUILT_FROM reads: column impact through built columns, table lineage, definition columns, /read routes."""
++
++import os
++import unittest
++from types import SimpleNamespace
++from unittest.mock import patch
++
++from starlette.testclient import TestClient
++
++from text2sql_mcp.contracts import GraphError
++from text2sql_mcp.graph_repository import GraphRepository
++
++
++class Record:
++    def __init__(self, value):
++        self.value = value
++
++    def data(self):
++        return self.value
++
++
++def key(schema, table, column=None):
++    out = {"source_id": "databricks", "catalog": "olist", "schema": schema, "table": table}
++    return {**out, "column": column} if column else out
++
++
++class FakeTx:
++    def __init__(self):
++        self.cypher = []
++
++    def run(self, cypher, params):
++        self.cypher.append(cypher)
++        if "ActiveVersion" in cypher:
++            return [Record({"version": "v1", "roots": 1})]
++        if "toString(c.removed_at) AS removed_at" in cypher and "RETURN c.name" in cypher:
++            return [Record({"name": params["column"], "removed_at": None})]
++        if "c.name AS through" in cypher:  # impact: one direct row, one through a Silver column
++            base = {"dataset": "order_lines", "metric": "revenue", "status": "approved",
++                    "roles": ["measure"], "role": "measure"}
++            return [Record({**base, "field": "order_lines.price", "source_id": None, "catalog": None,
++                            "schema": None, "table": None, "through": None}),
++                    Record({**base, "field": "order_items.price", "source_id": "databricks",
++                            "catalog": "olist", "schema": "silver", "table": "order_items", "through": "price"})]
++        if "RETURN t.name AS name" in cypher:
++            return [Record({"name": params["table"]})]
++        if "MATCH path" in cypher:
++            side = "silver" if "]->(o:Table)" in cypher else "gold"
++            return [Record({**key(side, "order_items"), "dbt_name": "order_items", "depth": 1})]
++        if "collect(DISTINCT f.ref)" in cypher:
++            return [Record({**key("silver", "order_items", "price"), "removed_at": "2026-12-17T00:00:00Z",
++                            "fields": ["order_lines.price"],
++                            "metrics": [{"dataset": "order_lines", "metric": "revenue", "status": "approved"}]})]
++        raise AssertionError(cypher)
++
++
++def _repo():
++    repo = GraphRepository.__new__(GraphRepository)
++    repo.config = SimpleNamespace(tenant="olist_dbx", default_model="olist_sales")
++    repo.tx = FakeTx()
++    repo._read = lambda action, limit=None: action(repo.tx)
++    return repo
++
++
++class BuiltFromTest(unittest.TestCase):
++    def test_column_impact_marks_metrics_reached_through_a_built_column(self):
++        repo = _repo()
++        out = repo.get_column_impact("databricks", "olist", "bronze", "order_items", "price")
++        direct, through = out["impacts"]
++        self.assertNotIn("through", direct)  # same shape as before for a column read directly
++        self.assertEqual(through["through"], key("silver", "order_items", "price"))
++        self.assertNotIn("removed_at", out["column"])
++        self.assertTrue(any("BUILT_FROM*0..8" in c for c in repo.tx.cypher))
++
++    def test_table_lineage_reports_both_sides_and_validates_depth(self):
++        out = _repo().get_table_lineage("databricks", "olist", "bronze", "order_items", depth=2)
++        self.assertEqual([t["schema"] for t in out["upstream"]], ["silver"])
++        self.assertEqual([t["schema"] for t in out["downstream"]], ["gold"])
++        self.assertEqual(out["table"], key("bronze", "order_items"))
++        for bad in (0, 9, "3"):
++            with self.assertRaises(GraphError):
++                _repo().get_table_lineage("databricks", "olist", "bronze", "order_items", depth=bad)
++
++    def test_definition_columns_lists_fields_metrics_and_removed_columns(self):
++        out = _repo().get_definition_columns()
++        (column,) = out["columns"]
++        self.assertEqual((column["table"], column["column"], column["removed_at"]),
++                         ("order_items", "price", "2026-12-17T00:00:00Z"))
++        self.assertEqual(column["metrics"], [{"dataset": "order_lines", "metric": "revenue", "status": "approved"}])
++
++
++class FakeReads:
++    def get_table_lineage(self, source_id, catalog, schema, table, depth=3, model=None):
++        return {"table": key(schema, table), "depth": depth}
++
++    def get_definition_columns(self, model=None):
++        return {"columns": [], "model": model}
++
++
++class ReadRouteTest(unittest.TestCase):
++    def test_read_routes_need_the_token_and_named_keys(self):
++        token = "t" * 40
++        env = {"MCP_PUBLIC_HOST": "mcp.example.test", "MCP_API_TOKEN": token}
++        with patch.dict(os.environ, env):
++            from text2sql_mcp.http_app import create_app
++        app = create_app(env)
++        auth = {"Authorization": f"Bearer {token}"}
++        with TestClient(app, base_url="http://mcp.example.test") as client, \
++                patch("text2sql_mcp.http_app.repository", return_value=FakeReads()):
++            self.assertEqual(client.post("/read/table-lineage", json={}).status_code, 401)
++            ok = client.post("/read/table-lineage", headers=auth, json={
++                "source_id": "databricks", "catalog": "olist", "schema": "bronze", "table": "orders", "depth": 2})
++            self.assertEqual((ok.status_code, ok.json()["depth"]), (200, 2))
++            self.assertEqual(client.post("/read/definition-columns", headers=auth, json={}).json()["columns"], [])
++            self.assertEqual(client.post("/read/table-lineage", headers=auth, json={"cypher": "x"}).status_code, 400)
++            self.assertEqual(client.post("/read/table-lineage", headers=auth, json={"depth": "2"}).status_code, 400)
++            self.assertEqual(client.post("/read/table-lineage", headers=auth, json={"table": "orders"}).status_code, 400)
++            self.assertEqual(client.post("/read/anything", headers=auth, json={}).status_code, 404)
++            self.assertEqual(client.get("/read/table-lineage", headers=auth).status_code, 405)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/uv.lock b/uv.lock
+index 5ead28e..496f473 100644
+--- a/uv.lock
++++ b/uv.lock
+@@ -751,7 +751,7 @@ wheels = [
+ 
+ [[package]]
+ name = "text2sql-graph-mcp"
+-version = "0.4.0"
++version = "0.5.0"
+ source = { editable = "." }
+ dependencies = [
+     { name = "mcp" },

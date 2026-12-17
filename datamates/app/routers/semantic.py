@@ -4,11 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 
-from .. import semantic
+from .. import graphcheck, semantic
 
 router = APIRouter(prefix="/semantic", tags=["semantic"])
+
+
+@router.get("/drift")
+def get_drift(refresh: bool = Query(False, description="캐시를 무시하고 다시 견준다")) -> dict[str, Any]:
+    """시맨틱 정의(그래프의 활성 버전)가 읽는 컬럼 중 창고에 없는 것. graphcheck.py 참고."""
+    return graphcheck.drift(refresh)
 
 
 @router.get("/summary")

@@ -12,6 +12,7 @@ from typing import Any
 from fastapi import APIRouter
 from starlette.concurrency import run_in_threadpool
 
+from .. import graphcheck
 from . import catalog as catalog_router
 from . import history as h
 from . import storage as storage_router
@@ -152,16 +153,25 @@ def _storage_safe() -> dict[str, Any]:
         return {"error": str(e)[:200]}
 
 
+def _semantic_safe() -> dict[str, Any]:
+    """정의·창고 어긋남. 그래프 서버가 없거나 내려가 있어도 홈은 떠야 한다(저장소와 같은 이유)."""
+    try:
+        return graphcheck.drift()
+    except Exception as e:      # noqa: BLE001
+        return {"configured": True, "missing": [], "error": str(e)[:200]}
+
+
 @router.get("/summary")
 async def home_summary() -> dict[str, Any]:
     """홈이 필요한 것 전부. 프런트의 HOME.data 모양 그대로 돌려준다."""
-    spans, slow, vol, daily, runs, st = await asyncio.gather(
+    spans, slow, vol, daily, runs, st, sem = await asyncio.gather(
         run_in_threadpool(_spans),
         run_in_threadpool(_slowest),
         run_in_threadpool(catalog_router.catalog_volume, False),
         run_in_threadpool(h.daily, DAILY_DAYS),
         run_in_threadpool(h.runs, SHORT_DAYS, RUNS_LIMIT, None),
         run_in_threadpool(_storage_safe),
+        run_in_threadpool(_semantic_safe),
     )
     return {
         "vol": vol,
@@ -173,6 +183,7 @@ async def home_summary() -> dict[str, Any]:
         "runs": runs["items"],
         "storage": st.get("ok"),
         "storageError": st.get("error"),
+        "semantic": sem,
     }
 
 

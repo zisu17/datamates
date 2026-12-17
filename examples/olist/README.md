@@ -68,6 +68,7 @@ docker compose --env-file .env -f docker/compose.yml -f docker/compose.superset.
 - 화면에서 만든 모델은 `models/marts/`에 쓰여 `olist.gold`에 만들어진다.
 - 데이터 수집으로 들인 테이블은 `olist.bronze`에 들어가고, dbt에는 `source('raw', '<테이블>')`로 등록된다.
 - `mart_sales_monthly`를 DATA MART로 지정하면 Superset 데이터셋이 생긴다. 매출 합계는 시맨틱 정의의 `revenue`(13,494,400.74)와 같다.
+- 시맨틱 그래프에 dbt 계보를 실으려면 `GET /api/v1/lineage` 응답을 파일로 받아 semantic-definitions 게시기에 `--lineage`로 준다. 순서는 [phase3 결과](../../docs/design/phase3/README.md)의 «그래프에 물리 계보를 게시하는 법».
 - 파이프라인 태스크 하나는 40초 안팎이 든다. 모델 빌드는 4~5초이고 나머지는 dbt 기동과 Elementary 기록이다. 모델이 많으면 태스크 단위를 `single`로 두는 편이 빠르다.
 
 ## SQLite 문법과 다른 점
