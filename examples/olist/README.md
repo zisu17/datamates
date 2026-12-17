@@ -1,7 +1,7 @@
 # Olist 예제 (Databricks)
 
-Olist 공개 데이터를 Databricks에 올리고, 타입을 입히고, 원본과 같은지 확인하는 예제다.
-설계는 [docs/design/databricks-lakehouse-design.md](../../docs/design/databricks-lakehouse-design.md)에, 실제로 돌린 결과는 [docs/design/phase1/README.md](../../docs/design/phase1/README.md)에 있다.
+Olist 공개 데이터를 Databricks에 올리고, 타입을 입히고, 원본과 같은지 확인하는 예제다. Data Mates에 그대로 연결해 쓰는 dbt 프로젝트이기도 하다.
+설계는 [docs/design/databricks-lakehouse-design.md](../../docs/design/databricks-lakehouse-design.md)에, 실제로 돌린 결과는 [phase1](../../docs/design/phase1/README.md)·[phase2](../../docs/design/phase2/README.md)에 있다.
 
 ## 만들어지는 것
 
@@ -10,6 +10,12 @@ Olist 공개 데이터를 Databricks에 올리고, 타입을 입히고, 원본�
 | `olist.bronze` 테이블 8개 | 원본 그대로. 값은 전부 문자열이고 `_ingested_at`만 붙는다 |
 | `olist.bronze.landing` 볼륨 | 올린 원본 파일(Parquet) |
 | `olist.silver` 테이블 8개 | 타입을 입힌 표. 테이블·컬럼 이름은 원본과 같다 |
+| `olist.gold` 테이블 2개 | 분석용 마트. `fct_order_lines`(주문 상품 한 줄), `mart_sales_monthly`(월별 매출) |
+| `olist.ops` | Elementary 실행 이력, 실패 행을 저장하는 테스트의 결과 |
+
+스키마 이름은 `macros/generate_schema_name.sql`이 정한다. 폴더에 `+schema`를 준 모델은 그 이름을 그대로 쓴다(dbt 기본값은 `silver_gold`처럼 붙인다).
+
+Bronze 원천은 dbt에서 `bronze_orders`처럼 `bronze_`를 붙인 이름으로 등록하고, 실제 테이블 이름은 `identifier`로 준다. Silver 모델과 이름이 같으면 Data Mates 카탈로그에서 둘이 한 항목으로 겹친다.
 
 카탈로그 이름은 `DATABRICKS_CATALOG`로 바꿀 수 있다(없으면 `olist`).
 
@@ -29,7 +35,7 @@ python examples/olist/load_bronze.py /경로/olist.db
 ```
 
 ```bash
-cd examples/olist && dbt build --profiles-dir .
+cd examples/olist && dbt deps --profiles-dir profiles && dbt run --profiles-dir profiles --select elementary && dbt build --profiles-dir profiles && dbt docs generate --profiles-dir profiles
 ```
 
 ```bash
@@ -39,10 +45,30 @@ python examples/olist/verify_parity.py /경로/olist.db
 | 스크립트 | 하는 일 | 통과 조건 |
 |---|---|---|
 | `load_bronze.py` | SQLite 8개 표를 문자열 Parquet으로 올리고 Bronze 표를 만든다 | 표마다 행 수가 원본과 같다 |
-| `dbt build` | Silver 8개를 만들고 키 검사 19개를 돌린다 | 모두 PASS |
+| `dbt build` | Silver 8개와 Gold 2개를 만들고 키 검사 24개를 돌린다 | 모두 PASS |
+| `dbt docs generate` | Unity Catalog의 실제 컬럼을 `target/catalog.json`에 둔다 | Data Mates 컬럼 계보가 Bronze까지 이어진다 |
 | `verify_parity.py` | 컬럼 47개의 NULL 수·고유 개수·합·최소·최대를 원본과 대조한다 | 다른 값 0개 |
 
 모두 다시 돌려도 결과가 같다.
+
+## Data Mates에 연결하기
+
+이 폴더를 Data Mates의 dbt 프로젝트로 쓴다. 저장소 루트의 `.env`에 아래를 더한다(나머지 값은 `.env.example` 참고).
+
+```bash
+DATABRICKS_CATALOG=olist
+DATAMATES_RAW_SCHEMA=bronze
+```
+
+```bash
+export DBT_PROJECT_DIR=$PWD/examples/olist
+docker compose --env-file .env -f docker/compose.yml -f docker/compose.superset.yml up -d
+```
+
+- 화면에서 만든 모델은 `models/marts/`에 쓰여 `olist.gold`에 만들어진다.
+- 데이터 수집으로 들인 테이블은 `olist.bronze`에 들어가고, dbt에는 `source('raw', '<테이블>')`로 등록된다.
+- `mart_sales_monthly`를 DATA MART로 지정하면 Superset 데이터셋이 생긴다. 매출 합계는 시맨틱 정의의 `revenue`(13,494,400.74)와 같다.
+- 파이프라인 태스크 하나는 40초 안팎이 든다. 모델 빌드는 4~5초이고 나머지는 dbt 기동과 Elementary 기록이다. 모델이 많으면 태스크 단위를 `single`로 두는 편이 빠르다.
 
 ## SQLite 문법과 다른 점
 

@@ -1,11 +1,7 @@
+# 호스트에서 dbt 를 돌릴 때 쓴다(.venv). 컨테이너 쪽은 docker/datamates/Dockerfile 의 dbt venv 다.
 dbt-core==1.12.0
 
-# dbt와 애플리케이션이 같은 카탈로그를 읽도록 DuckDB 버전을 맞춘다.
-dbt-duckdb==1.11.0
-duckdb==1.5.5
+# dbt-core 1.12.0 에 맞는 줄이다 (dbt-databricks 1.13.x 는 dbt-core>=1.11.2,<1.12.8).
+dbt-databricks==1.13.1
 
-elementary-data==0.25.1
-
-# Spark 호환 타깃을 호스트에서 실행할 때 사용한다.
-dbt-spark==1.11.0
-pyspark==4.0.4
+elementary-data[databricks]==0.25.1

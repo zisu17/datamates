@@ -5,8 +5,10 @@ dbt 프로젝트 파일이 단일 진실 원천(SSoT)이므로, 이 모듈이 �
 — 파이프라인·수집 커넥터·폴더·마트 지정·변경 이력·비즈니스 시멘틱 정의.
 
 Postgres 인스턴스 하나가 데이터베이스를 나눠 쓴다:
-  datamates  메타스토어        ducklake  웨어하우스 카탈로그(DuckLake)
-  airflow    Airflow 메타DB    iceberg   Iceberg REST 카탈로그
+  datamates  메타스토어        airflow   Airflow 메타DB
+
+웨어하우스는 Databricks 다. 데이터는 Delta 테이블, 물리 메타데이터는 Unity Catalog 에
+있고, 이 서버는 SQL 창고(warehouse)를 거쳐서만 읽고 쓴다(warehouse.py · ingest.py).
 
 경로는 두 뿌리로 갈린다.
   PROJECT_DIR  저장소 루트. 플랫폼이 소유하는 것 — 화면·DAG·메타스토어·venv.
@@ -65,8 +67,24 @@ DATABASE_URL = os.environ.get(
         h=os.environ.get("POSTGRES_HOST", "localhost"),
         port=os.environ.get("POSTGRES_PORT", "5432")))
 
-# dbt 프로젝트 이름. manifest 의 다른 패키지(elementary 등)와 구분하는 기준이다.
-DBT_PROJECT_NAME = "analytics"
+
+
+def _project_name() -> str:
+    """dbt_project.yml 의 name. manifest 에서 우리 노드와 패키지(elementary 등)를 가르는 기준이다.
+
+    dbt 프로젝트는 저장소 밖에서 오므로 이름을 박아 두면 다른 프로젝트를 붙이는 순간
+    카탈로그가 통째로 빈다. 파일이 없으면 예전 기본값을 쓴다(파싱 전 화면이 죽지 않게).
+    """
+    import re
+    try:
+        text = (DBT_DIR / "dbt_project.yml").read_text(encoding="utf-8")
+    except OSError:
+        return "analytics"
+    m = re.search(r"^name:\s*['\"]?([A-Za-z0-9_]+)", text, re.M)
+    return m.group(1) if m else "analytics"
+
+
+DBT_PROJECT_NAME = _project_name()
 
 # API 가 만든 모델이 들어갈 디렉터리. 손으로 쓴 모델과 섞이지 않게 분리한다.
 # dbt 는 models/ 아래면 어디에 있든 같게 취급하므로 동작에는 차이가 없다.
@@ -104,8 +122,7 @@ def superset_password() -> str:
 CONTAINER_DBT_BIN = "/opt/dbt-venv/bin/dbt"
 
 # 컨테이너에서 본 Data Mates API. 수집 DAG 이 이 주소로 적재를 시킨다
-# (적재 엔진 DuckDB 는 API 쪽에만 있고, Airflow 는 언제 돌릴지와
-#  끝났다는 사실을 알리는 일만 맡는다).
+# (적재는 API 가 하고, Airflow 는 언제 돌릴지와 끝났다는 사실을 알리는 일만 맡는다).
 CONTAINER_API_BASE = os.environ.get(
     "DATAMATES_CONTAINER_API", "http://host.docker.internal:8000/api/v1")
 # 컨테이너는 저장소 루트를 /opt/project 로 마운트한다(docker-compose 참고).
@@ -151,27 +168,35 @@ def airflow_password() -> str:
     return json.loads(out.stdout)[AIRFLOW_USER]
 
 
+# ── 웨어하우스(Databricks) ──────────────────────────────────────
+#
+# 접속 값은 환경변수로만 받는다. 토큰을 파일·DAG·이미지에 적지 않는다.
+#   DATABRICKS_TOKEN           쓰기 — dbt 와 수집(ingest)이 쓴다
+#   DATABRICKS_TOKEN_READONLY  읽기 — 미리보기·이력(warehouse.py)과 Superset 이 쓴다.
+#                              SQL 권한을 «Restricted query» 로 만든 토큰이면 접속 자체가
+#                              읽기 전용이라, 조회 경로로 쓰기가 새어 나가도 Databricks 가 막는다.
+DATABRICKS_ENV = ("DATABRICKS_HOST", "DATABRICKS_HTTP_PATH", "DATABRICKS_TOKEN",
+                  "DATABRICKS_CATALOG")
+
+# 수집이 적재하는 스키마. dbt 는 이 스키마를 source 로만 읽는다.
+# Unity Catalog 는 이름을 소문자로 저장한다. 대문자로 적어도 information_schema 와 맞도록 낮춘다.
+RAW_SCHEMA = os.environ.get("DATAMATES_RAW_SCHEMA", "raw").lower()
+
+# 화면·Superset·미리보기가 시각을 보여 주는 시간대.
+TIMEZONE = os.environ.get("DATAMATES_TIMEZONE", "Asia/Seoul")
+
+
 @lru_cache(maxsize=1)
 def dbt_env() -> dict[str, str]:
     """dbt 서브프로세스에 넘길 환경변수.
 
     env.sh 를 source 한 셸에서 서버를 띄우면 대부분 이미 들어와 있다.
     그렇지 않은 경우에도 최소한 파싱은 되도록 기본값을 채운다
-    (Spark 세션이 필요한 명령은 JAVA_HOME/SPARK_HOME 이 있어야 한다).
+    (parse 는 창고에 붙지 않으므로 접속 값이 비어 있어도 된다).
     """
     env = dict(os.environ)
     env.setdefault("DBT_PROFILES_DIR", str(PROFILES_DIR))
     env.setdefault("DBT_TARGET", "local")
-    env.setdefault("DBT_SCHEMA", "analytics")
-    env.setdefault("MINIO_ENDPOINT", "http://localhost:9000")
-    # DuckLake 카탈로그(Postgres) 접속. dbt 프로필의 attach 경로와 warehouse.py ·
-    # ingest.py 가 모두 이 값들을 읽으므로 한 곳에서 기본값을 준다.
-    env.setdefault("POSTGRES_HOST", "localhost")
-    env.setdefault("POSTGRES_PORT", "5432")
-    env.setdefault("POSTGRES_USER", "datamates")
-    env.setdefault("POSTGRES_PASSWORD", "datamates")
-    # Spark 호환 타깃이 사용하는 Iceberg REST 카탈로그.
-    env.setdefault("ICEBERG_REST_URI", "http://localhost:8181")
     # 익명 통계 수집이 켜져 있으면 profiles 디렉터리에 .user.yml 을 쓰려 든다.
     env["DO_NOT_TRACK"] = "1"
     return env

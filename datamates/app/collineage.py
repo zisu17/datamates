@@ -8,8 +8,8 @@ manifest.py 가 그대로 쓴다. 여기서 만드는 것은 그 아래 한 단�
 CTE 체인·select * 전파·조인·윈도 함수를 AST 수준에서 따라가므로
 CAST / CASE / 함수 / 연산에 쓰인 입력도 전부 잡힌다 (N:1 지원).
 
-dbt compile 을 쓰지 않는 이유: dbt-spark 의 session 방식은 compile 만 해도
-로컬 Spark 를 띄워 15초쯤 든다. 대신 Jinja 중 의미가 정확히 정의된 것만
+dbt compile 을 쓰지 않는 이유: compile 은 창고에 붙어 매크로를 풀기 때문에
+호출마다 수 초가 들고 창고가 꺼져 있으면 깨우기까지 한다. 대신 Jinja 중 의미가 정확히 정의된 것만
 직접 치환한다 —
 
   · {{ ref('x') }} / {{ source('a','b') }}  → manifest 가 아는 물리 이름 (dbt 와 동일)
@@ -36,7 +36,7 @@ _lock = threading.Lock()
 _cache: dict[str, Any] = {"fp": None, "data": None}
 
 # SQL 파서의 방언은 현재 웨어하우스 엔진과 같아야 한다.
-SQL_DIALECT = "duckdb"
+SQL_DIALECT = "databricks"
 
 _RE_CONFIG = re.compile(r"\{\{-?\s*config\(.*?\}\}", re.S)
 _RE_INCR = re.compile(r"\{%-?\s*if\s+is_incremental\(\)\s*-?%\}.*?\{%-?\s*endif\s*-?%\}", re.S)

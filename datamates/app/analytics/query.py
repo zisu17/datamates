@@ -125,10 +125,11 @@ def _metric(model_id: str, m: dict[str, Any]) -> dict[str, Any]:
     if not col:
         raise ApiError("INVALID_ARGUMENT", "측정값의 컬럼을 골라 주세요.")
     if agg in SQL_AGG:
-        # Superset 이 SIMPLE 로 받아 주지 않는 집계다. 식으로 내보내면 엔진(DuckDB)이
-        # 그대로 실행한다 — 컬럼 이름은 따옴표로 감싸 예약어와 부딪히지 않게 한다.
+        # Superset 이 SIMPLE 로 받아 주지 않는 집계다. 식으로 내보내면 창고(Databricks)가
+        # 그대로 실행한다 — 컬럼 이름은 백틱으로 감싸 예약어와 부딪히지 않게 한다.
+        # 큰따옴표는 안 된다: Databricks 에서 "x" 는 컬럼이 아니라 글자 'x' 다.
         return {"expressionType": "SQL",
-                "sqlExpression": SQL_AGG[agg].format(col=f'"{col}"'),
+                "sqlExpression": SQL_AGG[agg].format(col=f"`{col}`"),
                 "label": _metric_label(label_of(model_id, col), agg),
                 "hasCustomLabel": True}
     return {"expressionType": "SIMPLE",

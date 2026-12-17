@@ -37,6 +37,22 @@ def _load_raw() -> dict[str, Any]:
         return data
 
 
+def relation(unique_id: str) -> str | None:
+    """dbt 가 만드는 테이블의 «스키마.이름». 패키지(elementary 등)와 테스트 노드도 찾는다.
+
+    스키마 이름을 규칙(«<대상 스키마>_elementary» 같은)으로 짐작하지 않고 dbt 가 정한
+    값을 그대로 읽는다 — 프로젝트가 generate_schema_name 을 바꾸면 규칙은 틀린다.
+    manifest 가 없거나 노드가 없으면 None.
+    """
+    try:
+        node = _load_raw()["nodes"].get(unique_id)
+    except FileNotFoundError:
+        return None
+    if not node or not node.get("schema"):
+        return None
+    return f"{node['schema']}.{node.get('alias') or node['name']}"
+
+
 def invalidate() -> None:
     """dbt parse 직후 호출. mtime 비교로도 잡히지만 명시적으로 비워 경합을 줄인다."""
     with _lock:
@@ -83,7 +99,8 @@ def _build_index() -> dict[str, Any]:
         group = "SOURCE" if rtype in SOURCE_TYPES else "DATA MODEL"
         cfg = node.get("config") or {}
         schema = node.get("schema") or ""
-        alias = node.get("alias") or name
+        # source 는 alias 가 아니라 identifier 에 실제 테이블 이름이 있다(name 과 다를 수 있다).
+        alias = node.get("alias") or node.get("identifier") or name
         entries[name] = {
             "id": name,
             "unique_id": uid,

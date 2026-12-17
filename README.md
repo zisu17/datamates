@@ -8,10 +8,10 @@
 
 ![Python](https://img.shields.io/badge/Python-3.11-3776AB?style=flat-square&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white)
-![DuckDB](https://img.shields.io/badge/DuckDB-FFF000?style=flat-square&logo=duckdb&logoColor=111)
+![Databricks](https://img.shields.io/badge/Databricks-FF3621?style=flat-square&logo=databricks&logoColor=white)
 ![dbt](https://img.shields.io/badge/dbt-FF694B?style=flat-square&logo=dbt&logoColor=white)
 ![Apache Airflow](https://img.shields.io/badge/Apache_Airflow-017CEE?style=flat-square&logo=apacheairflow&logoColor=white)
-![DuckLake](https://img.shields.io/badge/DuckLake-4E8DC4?style=flat-square&logo=duckdb&logoColor=white)
+![Delta Lake](https://img.shields.io/badge/Delta_Lake-00ADD4?style=flat-square&logoColor=white)
 
 </div>
 
@@ -67,9 +67,9 @@ Data Mates는 기존 dbt 프로젝트와 실행 환경을 그대로 연결해 **
 | Area | Technologies |
 | --- | --- |
 | Application | ![Python](https://img.shields.io/badge/Python_3.11-3776AB?style=flat-square&logo=python&logoColor=white) ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white) ![JavaScript](https://img.shields.io/badge/Vanilla_JS-F7DF1E?style=flat-square&logo=javascript&logoColor=111) |
-| Modeling & Compute | ![dbt](https://img.shields.io/badge/dbt_Core-FF694B?style=flat-square&logo=dbt&logoColor=white) ![DuckDB](https://img.shields.io/badge/dbt--duckdb-FFF000?style=flat-square&logo=duckdb&logoColor=111) |
+| Modeling & Compute | ![dbt](https://img.shields.io/badge/dbt_Core-FF694B?style=flat-square&logo=dbt&logoColor=white) ![dbt-databricks](https://img.shields.io/badge/dbt--databricks-FF3621?style=flat-square&logo=databricks&logoColor=white) |
 | Orchestration | ![Apache Airflow](https://img.shields.io/badge/Apache_Airflow-017CEE?style=flat-square&logo=apacheairflow&logoColor=white) |
-| Lakehouse | ![DuckLake](https://img.shields.io/badge/DuckLake-4E8DC4?style=flat-square&logo=duckdb&logoColor=white) ![MinIO](https://img.shields.io/badge/MinIO-C72E49?style=flat-square&logo=minio&logoColor=white) ![DuckDB](https://img.shields.io/badge/DuckDB-FFF000?style=flat-square&logo=duckdb&logoColor=111) |
+| Lakehouse | ![Databricks](https://img.shields.io/badge/Databricks_SQL-FF3621?style=flat-square&logo=databricks&logoColor=white) ![Delta Lake](https://img.shields.io/badge/Delta_Lake-00ADD4?style=flat-square) ![Unity Catalog](https://img.shields.io/badge/Unity_Catalog-1B3139?style=flat-square) |
 | Analytics | ![Apache Superset](https://img.shields.io/badge/Apache_Superset-20A6C9?style=flat-square&logo=apachesuperset&logoColor=white) |
 | Infrastructure | ![Docker](https://img.shields.io/badge/Docker_Compose-2496ED?style=flat-square&logo=docker&logoColor=white) ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?style=flat-square&logo=postgresql&logoColor=white) ![Redis](https://img.shields.io/badge/Redis-FF4438?style=flat-square&logo=redis&logoColor=white) |
 
@@ -79,22 +79,20 @@ Data Mates는 기존 dbt 프로젝트와 실행 환경을 그대로 연결해 **
 
 - Python 3.11
 - Docker 환경
-- 연결할 dbt 프로젝트
+- Databricks 작업공간과 SQL 창고, 접속 토큰 2개(쓰기용·읽기 전용). 무료판(Free Edition)으로 확인했습니다.
+- 연결할 dbt 프로젝트 (없으면 저장소의 [Olist 예제](examples/olist/README.md))
 
 ### Run
 
 ```bash
-# 1. 사용할 dbt 프로젝트 연결
+# 1. 접속 값 준비 — .env 는 git 이 무시합니다
+cp .env.example .env
+
+# 2. 사용할 dbt 프로젝트 연결
 export DBT_PROJECT_DIR=/absolute/path/to/your-dbt-project
 
-# 2. 카탈로그 볼륨 준비
-docker volume create iceberg-catalog
-
 # 3. 분석 환경을 포함한 전체 스택 실행
-docker compose -f docker/compose.yml -f docker/compose.superset.yml up -d
-
-# 4. Iceberg 카탈로그 초기화
-./scripts/bootstrap_catalog.sh
+docker compose --env-file .env -f docker/compose.yml -f docker/compose.superset.yml up -d
 ```
 
 ### 🐳 Container Image
@@ -105,12 +103,12 @@ Data Mates는 애플리케이션, Airflow, Superset을 하나의 이미지로 �
 
 | 계층 | 구성 |
 | --- | --- |
-| Application | FastAPI · 웹 UI · DuckDB · psycopg · sqlglot |
+| Application | FastAPI · 웹 UI · databricks-sql-connector · psycopg · sqlglot |
 | Orchestration | Apache Airflow 3.2.2 |
-| Transformation | dbt Core 1.12.0 · dbt-duckdb 1.11.0 · DuckDB 1.5.5 · Elementary |
-| Analytics | Apache Superset 5.0.0 · duckdb-engine |
+| Transformation | dbt Core 1.12.0 · dbt-databricks 1.13.1 · Elementary 0.25.1 |
+| Analytics | Apache Superset 5.0.0 · databricks-sqlalchemy 1.0.5 |
 
-MinIO, PostgreSQL, Redis는 공식 이미지를 사용하고, Iceberg REST 카탈로그만 PostgreSQL JDBC 드라이버를 더해 로컬에서 빌드합니다(`docker/iceberg-rest`). 현재 Data Mates 이미지는 **linux/arm64**만 지원하며, 직접 빌드하는 방법은 [SETUP.md](docs/SETUP.md)를 참고하세요.
+데이터는 Databricks(Delta 테이블 · Unity Catalog)에 있고, 로컬에는 PostgreSQL(메타스토어 · Airflow)과 Redis만 공식 이미지로 띄웁니다. Databricks를 쓰는 이미지는 `2.0.0`입니다. 현재 Data Mates 이미지는 **linux/arm64**만 지원하며, 직접 빌드하는 방법은 [SETUP.md](docs/SETUP.md)를 참고하세요.
 
 ## 🎯 Current Scope
 
@@ -119,4 +117,5 @@ Data Mates는 현재 **단일 사용자·소규모 구축형 환경**을 기준�
 - 인증, 역할 기반 권한 관리와 조직·사용자별 데이터 격리는 현재 지원하지 않습니다.
 - 수집 단계에서는 원본 보존을 위해 값을 문자열로 저장하고, 타입 변환은 모델링 단계에서 수행합니다.
 - 메타데이터 저장소와 실행 환경은 개인 또는 소규모 데이터 팀의 로컬 구축을 기준으로 구성합니다.
+- 웨어하우스는 Databricks입니다. 무료판은 비상업 용도 전용이고 Databricks가 데이터를 학습에 쓸 수 있으므로, 무료판에는 공개 데이터만 올립니다.
 - 다중 사용자 협업과 대규모 분산 운영은 향후 확장 범위입니다.

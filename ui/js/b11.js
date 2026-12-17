@@ -20,7 +20,7 @@ function fmtRows(n) {
   return n.toLocaleString('ko-KR');
 }
 /* 바이트 → 사람이 읽는 단위. 1024 진법(KiB)이지만 표기는 KB 로 둔다 —
-   MinIO 콘솔·mc 가 같은 방식이라 두 화면의 숫자가 어긋나지 않는다. */
+   Databricks 화면과 같은 방식이라 두 화면의 숫자가 어긋나지 않는다. */
 function fmtBytes(b) {
   if (b == null) return '—';
   const U = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
@@ -272,23 +272,23 @@ pageHome = function () {
                                 + (s.liveBytes == null ? '' : ` · 현재 ${fmtBytes(s.liveBytes)}`) })),
     ...(etcBytes ? [{ color: 'var(--w-text-3)', label: '기타', sub: `${etcTables}개 경로`,
                       bytes: etcBytes,
-                      tip: '관측(Elementary) 이력 · 임시 테이블 · 지워진 테이블의 잔여 파일' }] : []),
+                      tip: '관측(Elementary) 이력 · 실패 행 · 지워진 모델이 남긴 테이블' }] : []),
   ] : [];
   const maxRun = Math.max(1, ...H.daily.map(d => d.nodeRuns || 0));
   const failDays = H.daily.reduce((a, d) => a + (d.nodeFails || 0), 0);
 
   const cVol = el(`<section class="card" style="display:flex;flex-direction:column">
     <div class="card-h"><span class="card-t">저장소</span>
-      <span class="t11 fnt sp">${st ? `네임스페이스 ${NS.length}개 · 객체 ${st.objects.toLocaleString('ko-KR')}개`
-                                    : '객체 저장소'}</span></div>
+      <span class="t11 fnt sp">${st ? `스키마 ${NS.length}개 · 파일 ${st.objects.toLocaleString('ko-KR')}개`
+                                    : 'Delta 테이블'}</span></div>
     <div class="card-b f1 col g14" style="padding:16px">
       ${!st ? `<div class="empty" style="padding:28px">${ic('alert')}
           <span class="empty-t">저장소 용량을 읽지 못했습니다.</span>
-          <span>${esc(H.storageError || 'MinIO 응답 없음')}</span></div>`
+          <span>${esc(H.storageError || '웨어하우스 응답 없음')}</span></div>`
       : `<div class="row" style="align-items:baseline;gap:6px">
         <span class="b6 num" style="font-size:var(--fs-display);letter-spacing:-0.4px">${fmtBytes(stTotal)}</span>
         <span class="t13 mut">점유</span>
-        <span class="t12 fnt sp">현재 스냅샷 ${fmtBytes(st.liveBytes)}</span></div>
+        <span class="t12 fnt sp">Delta 지금 판 기준</span></div>
       <div style="position:relative">
         <div style="display:flex;height:12px;border-radius:var(--w-r-pill);overflow:hidden;
              background:var(--surface-3)">

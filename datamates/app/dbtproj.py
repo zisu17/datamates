@@ -18,7 +18,7 @@ from typing import Any
 from ruamel.yaml import YAML
 
 from . import manifest
-from .config import (AUTHORED_SUBDIR, DBT_BIN, DBT_DIR, DBT_PROJECT_NAME,
+from .config import (AUTHORED_SUBDIR, DBT_BIN, DBT_DIR, DBT_PROJECT_NAME, RAW_SCHEMA,
                      MODELS_DIR, TARGET_DIR, dbt_env)
 
 _yaml = YAML()
@@ -57,7 +57,7 @@ def run_dbt(args: list[str], timeout: int = 900) -> subprocess.CompletedProcess[
 def reparse() -> None:
     """manifest 를 다시 만든다. 모델 파일을 건드린 뒤에는 반드시 불러야 한다.
 
-    parse 는 웨어하우스에 붙지 않으므로 Spark 세션이 뜨지 않는다(약 5초).
+    parse 는 웨어하우스에 붙지 않는다(약 5초).
     """
     out = run_dbt(["parse", "--quiet"], timeout=180)
     manifest.invalidate()
@@ -113,8 +113,10 @@ def _dump_yml(path: Path, data: dict[str, Any]) -> None:
 # 사람이 고치지 않는다 — 수집 작업을 저장할 때마다 다시 쓴다.
 SOURCES_PATH = MODELS_DIR / "_ingested__sources.yml"
 
-# raw 테이블이 사는 Iceberg 네임스페이스. 수집 전용이고 dbt 는 읽기만 한다.
-SOURCE_SCHEMA = "raw"
+# 수집이 만든 테이블을 묶는 dbt source 이름. 모델은 source('raw', '<테이블>') 로 부른다.
+# 실제로 사는 스키마는 RAW_SCHEMA(설정값)다 — 이름과 스키마를 따로 두는 이유는
+# dbt 프로젝트가 같은 스키마에 손으로 쓴 source 를 이미 둘 수 있어서다(예: bronze).
+SOURCE_NAME = "raw"
 
 
 def write_sources(tables: list[dict[str, Any]]) -> None:
@@ -140,9 +142,9 @@ def write_sources(tables: list[dict[str, Any]]) -> None:
     _dump_yml(SOURCES_PATH, {
         "version": 2,
         "sources": [{
-            "name": SOURCE_SCHEMA,
+            "name": SOURCE_NAME,
             "description": "데이터 수집이 적재한 원천 테이블. 이 파일은 자동 생성됩니다.",
-            "schema": SOURCE_SCHEMA,
+            "schema": RAW_SCHEMA,
             "tables": entries,
         }],
     })

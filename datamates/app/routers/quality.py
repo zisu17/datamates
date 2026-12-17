@@ -16,7 +16,6 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .. import audit, dbtproj, manifest, state, store, warehouse
-from ..config import dbt_env
 from ..errors import ApiError, not_found
 
 router = APIRouter(prefix="/quality", tags=["quality"])
@@ -197,16 +196,14 @@ def backfill_rule_results(days: int = 90) -> dict[str, Any]:
     실행 시각에서 만든다 — 같은 검사가 같은 시각에 두 번 기록되지 않는다.
     Elementary 가 없거나 저장소가 닫혀 있으면 조용히 건너뛴다.
     """
-    from .history import EL, TS, _rows, _since
+    from .history import _rows, _since, el
     try:
-        # 별칭을 at 으로 두면 안 된다 — DuckDB 에서 AT 은 예약어(AT TIME ZONE)라
-        # 바로 다음의 from 에서 파서가 깨진다.
         rows = _rows(f"""
             select test_unique_id uid, status,
                    coalesce(failures, 0) failures,
-                   epoch({TS.format('detected_at')}) ran_at
-            from {EL}.elementary_test_results
-            where {TS.format('detected_at')} >= {_since(days)}
+                   unix_timestamp(detected_at) ran_at
+            from {el()}.elementary_test_results
+            where detected_at >= {_since(days)}
               and test_unique_id is not null""")
     except Exception as e:      # noqa: BLE001 — 이력이 없어도 서비스는 떠야 한다
         return {"filled": 0, "skipped": str(e)[:200]}
@@ -294,9 +291,12 @@ def violation_rows(rule_id: str, limit: int = Query(20, ge=1, le=200)) -> dict[s
     if r["status"] == "ok":
         return {"columns": [], "rows": [], "total": 0, "message": "통과한 규칙입니다."}
 
-    schema = f"{dbt_env().get('DBT_SCHEMA', 'analytics')}_test_failures"
+    # 실패 행 테이블의 위치는 dbt 가 정한다(테스트 노드의 스키마·이름). 규칙으로 짐작하지 않는다.
+    phys = manifest.relation(r["uniqueId"])
     try:
-        out = warehouse.preview(f"{schema}.{rule_id}", limit)
+        if not phys:
+            raise ApiError("NOT_FOUND", "manifest 에 없는 테스트입니다.")
+        out = warehouse.preview(phys, limit)
     except ApiError:
         # store_failures 가 꺼져 있으면 결과 테이블 자체가 없다. 그 사실을 그대로 알린다 —
         # 빈 배열을 돌려주면 «위반이 없다»로 읽힌다.
@@ -326,6 +326,9 @@ def run_quality(body: RunIn) -> dict[str, Any]:
 
     args = ["test"] + (["--select", select] if select else [])
     out = dbtproj.run_dbt(args, timeout=1800)
+    # 이 실행은 Airflow 를 거치지 않아서 결과가 파이프라인 이력에 안 남는다. Elementary 가
+    # 방금 기록한 결과를 규칙 이력으로 옮겨야 화면이 새 결과를 보여 준다(기동 때만 하던 일).
+    backfill_rule_results(1)
     state.invalidate()
     tail = (out.stdout + out.stderr).strip().splitlines()[-1:] or [""]
     return {"ok": out.returncode == 0, "scope": body.scope,

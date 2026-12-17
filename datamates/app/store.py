@@ -46,7 +46,7 @@ CREATE TABLE IF NOT EXISTS pipelines (
     on_fail     TEXT NOT NULL DEFAULT 'stop' CHECK (on_fail IN ('stop', 'go')),
     notify      INTEGER NOT NULL DEFAULT 1,
     targets     TEXT NOT NULL DEFAULT '[]',   -- JSON: 실행 대상 모델 id 목록
-    -- 태스크 쪼개기 단위. Spark 세션 기동이 dbt 호출당 약 15초 고정이라,
+    -- 태스크 쪼개기 단위. dbt 호출마다 기동·창고 접속에 수 초가 고정으로 들어,
     -- per_model 은 모델 수에 비례해 그만큼 느려진다. 대신 Airflow 에서
     -- 모델별 상태·재시도·부분 재실행이 그대로 보인다.
     -- single 은 파이프라인 전체를 dbt 한 번으로 돌려 빠르지만 Airflow 에는 상자가 하나다
@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS pipelines (
     task_mode   TEXT NOT NULL DEFAULT 'per_model' CHECK (task_mode IN ('per_model', 'single')),
     -- 원천 CSV(dbt seed)를 파이프라인이 함께 적재할지.
     -- 기본은 끔 — seed 는 레포 안의 파일이라 사람이 고칠 때만 바뀌는데, 매 실행마다
-    -- 다시 적재하면 Spark 세션 기동(호출당 약 15초)만 seed 수만큼 더 든다.
+    -- 다시 적재하면 dbt 기동 비용만 seed 수만큼 더 든다.
     -- (측정: 5줄·9줄 CSV 두 개가 133초 파이프라인의 약 60%를 차지했다)
     include_seeds INTEGER NOT NULL DEFAULT 0,
     created_at  DOUBLE PRECISION NOT NULL,
