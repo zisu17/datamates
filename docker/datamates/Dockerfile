@@ -28,6 +28,7 @@
 #   /opt/dbt-venv        dbt-core · dbt-databricks · Elementary
 #   /opt/datamates-venv  FastAPI · databricks-sql-connector · psycopg · sqlglot
 #   /opt/superset-venv   Superset · databricks-sqlalchemy(1.x, SQLAlchemy 1.4 용) · psycopg2
+#   /opt/t2s-venv        t2s(지표 미리보기) · databricks-sqlalchemy(2.x)
 #
 # Databricks 드라이버가 Superset 만 다른 줄(1.x)인 것도 같은 이유다 — Superset 5.0.0 이
 # SQLAlchemy 1.4 에 묶여 있다. venv 가 갈라져 있어 서로 부딪히지 않는다.
@@ -79,9 +80,9 @@ RUN apt-get update \
       procps \
       libpq5 \
  && rm -rf /var/lib/apt/lists/* \
- && mkdir -p /opt/dbt-venv /opt/datamates-venv \
+ && mkdir -p /opt/dbt-venv /opt/datamates-venv /opt/t2s-venv \
              /opt/datamates/runs /opt/superset/pythonpath \
- && chown airflow:root /opt/dbt-venv /opt/datamates-venv \
+ && chown airflow:root /opt/dbt-venv /opt/datamates-venv /opt/t2s-venv \
                        /opt/datamates/runs /opt/superset/pythonpath
 
 # 빌더에서 만든 Superset venv 를 그대로 가져온다.
@@ -126,6 +127,22 @@ RUN python -m venv /opt/datamates-venv \
  && test "$(/opt/datamates-venv/bin/python -c 'import importlib.metadata as m;print(m.version("databricks-sql-connector"))')" \
        = "$(/opt/superset-venv/bin/python -c 'import importlib.metadata as m;print(m.version("databricks-sql-connector"))')"
 
+# --- t2s (메타 관리 «시맨틱 탐색» 의 지표 값 미리보기) ------------------------
+# 앱이 서브프로세스로 부른다(dbt 와 같은 방식). 따로 두는 이유: t2s 는 sqlglot 을 자기가
+# 테스트한 버전으로 고정하고(30.25.0), 앱은 다른 버전을 쓴다. git 없이 받으려고 커밋 묶음을
+# 받는다. 올릴 때는 커밋을 바꾸고 t2s 쪽 전체 점검을 다시 돈다.
+ARG T2S_REF=084632734463fbcbd67e13515d6bf2253a044675
+RUN python -m venv /opt/t2s-venv \
+ && /opt/t2s-venv/bin/pip install --upgrade pip \
+ && /opt/t2s-venv/bin/pip install \
+      "t2s @ https://github.com/zisu17/text2sql-plugin/archive/${T2S_REF}.tar.gz" \
+      "databricks-sqlalchemy==2.0.10" \
+      "databricks-sql-connector==4.11.0" \
+ && /opt/t2s-venv/bin/python -m pip uninstall -y pip \
+ && find /opt/t2s-venv -type d -name __pycache__ -prune -exec rm -rf '{}' + \
+ && /opt/t2s-venv/bin/t2s --help > /dev/null \
+ && /opt/t2s-venv/bin/python -c 'import databricks.sqlalchemy'
+
 # 컨테이너 안에서의 경로. 각 값의 의미는 datamates/app/config.py 에 적혀 있다.
 #
 # DATAMATES_DBT_BIN 이 핵심이다. 저장소를 마운트하면 호스트의 .venv 도 같이 들어오는데
@@ -133,6 +150,7 @@ RUN python -m venv /opt/datamates-venv \
 ENV DBT_BIN=/opt/dbt-venv/bin/dbt \
     EDR_BIN=/opt/dbt-venv/bin/edr \
     DATAMATES_DBT_BIN=/opt/dbt-venv/bin/dbt \
+    DATAMATES_T2S_BIN=/opt/t2s-venv/bin/t2s \
     PYTHONPATH=/opt/project \
     DO_NOT_TRACK=1
 

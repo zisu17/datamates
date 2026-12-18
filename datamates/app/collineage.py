@@ -76,6 +76,23 @@ def _substitute(raw: str, entry: dict[str, Any],
     return s, None
 
 
+def output_columns(entry: dict[str, Any], raw_sql: str) -> list[str] | None:
+    """저장 전 SQL 이 내놓을 컬럼 이름. 알 수 없으면 None(Jinja 가 남거나 select * 가 있으면).
+
+    모델 편집 화면이 «이 수정으로 없어지는 컬럼» 을 저장 전에 보려고 쓴다.
+    """
+    import sqlglot
+    phys_of = {e["id"]: e["phys"] for e in manifest.all_entries().values()}
+    sql, _why = _substitute(raw_sql, entry, phys_of)
+    if not sql:
+        return None
+    try:
+        names = sqlglot.parse_one(sql, dialect=SQL_DIALECT).named_selects
+    except Exception:      # noqa: BLE001 — 못 읽으면 모른다
+        return None
+    return None if "*" in names else names
+
+
 def _compiled(entry: dict[str, Any]) -> str | None:
     """dbt 가 이미 만들어 둔 «Jinja 가 다 풀린» SQL. 없으면 None.
 

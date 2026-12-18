@@ -53,7 +53,6 @@
       /* DATA MART 지정 — 별도 객체가 아니라 이 모델에 붙은 상태다.
          카탈로그 구분(grpOf)·분석 노출·입력 사용 가능 여부가 전부 여기서 갈린다. */
       isMart: !!it.isMart,
-      semanticDefined: !!it.semanticDefined,
       team: '', freq: '', rows: '—',
       updated: it.run ? '최근 실행됨' : '—',
       quality: it.quality, certified: false, usable: true, fav: false,
@@ -302,6 +301,21 @@
             method: 'POST', body: JSON.stringify({ sql: box.value }),
           });
           if (!v.ok) { toast(v.message, 'err'); return; }
+          /* 시맨틱 정의가 읽는 컬럼을 없애는 수정이면 저장 전에 알린다(/semantic/graph/impact).
+             그래프 서버가 없거나 응답이 없으면 묻지 않고 저장한다 — 확인 도구가 저장을 막으면 안 된다. */
+          const im = await api('/semantic/graph/impact', {
+            method: 'POST', body: JSON.stringify({ modelId: d.id, sql: box.value }),
+          }).catch(() => null);
+          if (im && im.removed && im.removed.length) {
+            const ms = [...new Set(im.removed.flatMap(r => (r.metrics || []).map(x =>
+              `${x.metric}${x.status === 'approved' ? ' (승인)' : ''}`)))];
+            const ok = await confirmModal({
+              title: '시맨틱 정의가 쓰는 컬럼이 없어집니다', tone: 'warn', ok: '그래도 저장', danger: true,
+              body: `이 수정으로 <b>${im.removed.map(r => esc(r.column)).join(', ')}</b> 컬럼이 없어집니다.<br>
+                이 컬럼을 쓰는 지표 ${ms.length}개: ${esc(ms.join(', ')) || '없음'}.<br>
+                빌드하면 시맨틱 정의와 테이블이 어긋나고, 정의를 고치기 전까지 그래프 게시가 막힙니다.` });
+            if (!ok) return;
+          }
           await api('/models/' + enc(d.id), {
             method: 'PATCH', body: JSON.stringify({ sql: box.value }),
           });
@@ -2290,7 +2304,6 @@
     delete MART.by[id];
     BUILD.opts = null;                 // 분석의 데이터 선택 목록
     ANA.data = null;                   // 분석 자산 목록
-    if (typeof metaInvalidate === 'function') metaInvalidate();
     await boot({ keep: true });
     loadMart(id, render);
     render();
@@ -2471,8 +2484,6 @@
         <span class="swatch" style="background:${grpColor(d)};width:9px;height:9px"></span>
         <h2 class="dk-name">${esc(d.name)}</h2>
         ${grpTag(d, 'flex:none')}
-        ${d.isMart && d.semanticDefined ? `<button class="tag" id="dkSemantic"
-          title="메타 관리에서 시멘틱 정의를 엽니다.">${ic14('book')}시멘틱 정의됨</button>` : ''}
         <button class="dk-phys" id="dkCopy" title="저장 위치를 복사합니다.">
           <span class="mono">${esc(d.phys)}</span>${ic14('doc', 'fnt')}</button>
         <span class="dk-title-act" id="dkAct"></span>
@@ -2482,9 +2493,6 @@
     /* 설명 — 모델은 여기서 바로 고친다(저장 안 된 변경은 점으로 표시).
        원천은 우리가 쓰는 값이 아니라 읽어 온 값이라 읽기 전용이다. */
     const db = $('#dkDescBox', box);
-    if ($('#dkSemantic', box)) $('#dkSemantic', box).onclick = () => {
-      S.metadataModel = d.id; go('metadata');
-    };
     if (isModel) {
       /* 디자인의 설명은 입력 상자가 아니라 그냥 문단이다. 그런데 이 앱에서는
          고칠 수 있어야 하므로, **평소에는 문단으로 보이고 누르면 고쳐지는** 칸으로
