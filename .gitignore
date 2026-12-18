@@ -54,3 +54,6 @@ scripts/*
 
 # 로컬 전용 설정 (권한 허용 목록 등) — 사람마다 다르다
 .claude/settings.local.json
+
+# 비밀값(토큰·비밀번호·API 키). 공개 저장소에 올라가면 안 된다
+.env
