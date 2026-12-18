@@ -1,0 +1,334 @@
+"""시맨틱 정의 파일(Ossie) 편집 — 메타 관리 화면이 지표를 «초안» 으로 쓴다.
+
+정본은 semantic-definitions 저장소(Git)다. 이 모듈은 그 저장소를 이 컴퓨터에 받아 둔 사본의
+정의 파일 하나만 고친다(DATAMATES_SEMANTIC_DIR + DATAMATES_SEMANTIC_DEFINITION).
+DataMates 가 dbt 프로젝트 파일을 쓰는 것과 같은 방식이다.
+
+  - 화면에서 저장한 지표는 항상 draft 다. 승인은 Git PR 병합이고, 병합하면 CI 가 그래프에 게시한다.
+  - 저장할 때마다 `t2s check --static` 으로 검사한다. 문제가 있으면 파일을 저장 전으로 되돌린다.
+  - 파일 전체를 다시 쓰지 않는다. 고친 지표 한 덩어리(와 정의 번호 한 줄)만 바꾼다 —
+    이 파일은 목록 들여쓰기가 두 가지로 섞여 있어, 통째로 다시 쓰면 수백 줄이 바뀐다.
+  - 게시된 정의와의 차이는 그래프(graphcheck.explore)와 견줘서 보여 준다.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import re
+import subprocess
+import textwrap
+import threading
+from pathlib import Path
+from typing import Any
+
+from ruamel.yaml import YAML
+from ruamel.yaml.comments import CommentedMap, CommentedSeq
+
+from . import graphcheck
+from .errors import ApiError, not_found
+
+NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
+DATATYPES = ("Integer", "Decimal")
+_DS = re.compile(r"^  - name: (\S+)\s*$")
+_MET = re.compile(r"^      - name: (\S+)\s*$")
+_REV = re.compile(r"^(\s+revision: )(\d+)\s*$")
+_LOCK = threading.Lock()
+
+
+def path() -> Path | None:
+    base, rel = os.environ.get("DATAMATES_SEMANTIC_DIR", ""), os.environ.get("DATAMATES_SEMANTIC_DEFINITION", "")
+    p = Path(base) / rel if base and rel else None
+    return p if p and p.is_file() else None
+
+
+def _yaml() -> YAML:
+    y = YAML()
+    y.width = 4096
+    y.indent(mapping=2, sequence=4, offset=2)
+    return y
+
+
+def _view(dataset: str, m: dict[str, Any]) -> dict[str, Any]:
+    expr = m.get("expression")
+    return {"dataset": dataset, "name": m["name"], "ref": f"{dataset}.{m['name']}",
+            "description": m.get("description") or "", "datatype": m.get("datatype") or "",
+            "expression": expr.get("sql") if isinstance(expr, dict) else expr,
+            "status": graphcheck._ext(m).get("status", "draft"),
+            "synonyms": list((m.get("ai_context") or {}).get("synonyms") or [])}
+
+
+# ---------------------------------------------------------------- 읽기
+
+def state() -> dict[str, Any]:
+    """로컬 정의 파일과, 그래프에 게시된 정의와의 차이."""
+    p = path()
+    if not p:
+        return {"configured": False}
+    doc = YAML(typ="safe").load(p.read_text(encoding="utf-8"))
+    local = {}
+    for ds in doc.get("datasets") or []:
+        for m in ds.get("metrics") or []:
+            v = _view(ds["name"], m)
+            local[v["ref"]] = v
+    try:
+        g = graphcheck.explore() if graphcheck.configured() else None
+    except ApiError:
+        g = None
+    published = {m["ref"]: m for d in (g or {}).get("datasets") or [] for m in d["metrics"]}
+    # 동의어는 견주지 않는다 — 그래프의 /definition 은 응답을 줄이려고 동의어를 싣지 않는다.
+    keys = ("expression", "description", "datatype", "status")
+    changes = []
+    if g is not None:
+        for ref, m in local.items():
+            old = published.get(ref)
+            if old is None or any(m[k] != old.get(k) for k in keys):
+                changes.append({**m, "change": "new" if old is None else "changed"})
+        changes += [{**{k: old.get(k) for k in ("dataset", "name", "ref", "description", "status")},
+                     "change": "removed"} for ref, old in published.items() if ref not in local]
+    return {"configured": True, "file": os.environ.get("DATAMATES_SEMANTIC_DEFINITION"),
+            "revision": graphcheck._ext(doc).get("revision"),
+            "publishedRevision": (g or {}).get("revision"), "graph": g is not None,
+            "datasets": [ds["name"] for ds in doc.get("datasets") or []],
+            "metrics": local, "changes": changes}
+
+
+# ---------------------------------------------------------------- 쓰기
+
+def _locate(lines: list[str], dataset: str) -> tuple[int, int, int | None, list[tuple[str, int, int]]]:
+    """(데이터셋 끝, metrics 를 넣을 곳, «    metrics:» 줄, [(지표, 시작, 끝)])."""
+    top = next((i for i, l in enumerate(lines) if l.rstrip() == "datasets:"), None)
+    if top is None:
+        raise ApiError("INVALID_ARGUMENT", "정의 파일에 datasets 가 없습니다.")
+    sec_end = next((i for i in range(top + 1, len(lines))
+                    if lines[i] and not lines[i][0].isspace() and not lines[i].startswith("#")), len(lines))
+    starts = [i for i in range(top + 1, sec_end) if _DS.match(lines[i])]
+    start = next((i for i in starts if _DS.match(lines[i]).group(1) == dataset), None)
+    if start is None:
+        raise not_found(f"데이터셋 {dataset}")
+    end = next((i for i in starts if i > start), sec_end)
+    body_end = end
+    while body_end > start and not lines[body_end - 1].strip():
+        body_end -= 1                                   # 데이터셋 사이 빈 줄은 그대로 둔다
+    mline = next((i for i in range(start, body_end) if lines[i].rstrip() == "    metrics:"), None)
+    items: list[tuple[str, int, int]] = []
+    if mline is not None:
+        m_end = next((i for i in range(mline + 1, body_end)
+                      if lines[i].strip() and len(lines[i]) - len(lines[i].lstrip()) <= 4), body_end)
+        heads = [i for i in range(mline + 1, m_end) if _MET.match(lines[i])]
+        for n, h in enumerate(heads):
+            items.append((_MET.match(lines[h]).group(1), h, heads[n + 1] if n + 1 < len(heads) else m_end))
+    return body_end, (items[-1][2] if items else body_end), mline, items
+
+
+def _dump_item(item: CommentedMap) -> list[str]:
+    buf = io.StringIO()
+    _yaml().dump(CommentedSeq([item]), buf)
+    return textwrap.indent(buf.getvalue(), "    ").splitlines()
+
+
+def _ext_data(item: CommentedMap) -> CommentedMap:
+    exts = item.setdefault("nonportable_extensions", CommentedSeq())
+    entry = next((e for e in exts if e.get("vendor_name") == "TEXT2SQL"), None)
+    if entry is None:
+        entry = CommentedMap([("vendor_name", "TEXT2SQL"), ("data", CommentedMap())])
+        exts.append(entry)
+    return entry.setdefault("data", CommentedMap())
+
+
+def _bump(lines: list[str]) -> None:
+    """정의 번호를 게시본보다 하나 크게 한다. 이미 크면 그대로(한 번 고칠 때마다 오르지 않게)."""
+    try:
+        published = graphcheck.explore().get("revision") if graphcheck.configured() else None
+    except ApiError:
+        published = None
+    stop = next((i for i, l in enumerate(lines) if l.rstrip() == "datasets:"), len(lines))
+    for i in range(stop):
+        hit = _REV.match(lines[i])
+        if hit:
+            now = int(hit.group(2))
+            if published is not None and now <= int(published):
+                lines[i] = f"{hit.group(1)}{int(published) + 1}"
+            return
+
+
+def _check(p: Path) -> list[str]:
+    """t2s check --static 의 문제 목록. t2s 가 없으면 저장하지 않는다(검사 없이 쓰지 않는다)."""
+    try:
+        out = subprocess.run([graphcheck.T2S_BIN, "check", "--static", str(p)],
+                             capture_output=True, text=True, timeout=120)
+        data = json.loads(out.stdout or "{}")
+    except (OSError, ValueError, subprocess.TimeoutExpired) as e:
+        return [f"t2s check 를 돌리지 못했습니다: {type(e).__name__}"]
+    problems = [p.get("message", str(p)) if isinstance(p, dict) else str(p) for p in data.get("problems") or []]
+    return problems or ([] if data.get("ok") else ["t2s check 가 통과하지 않았습니다."])
+
+
+def _write(p: Path, lines: list[str], before: str, metric: str | None = None) -> None:
+    """쓰고 검사한다. metric 을 주면 그 지표를 창고에서 한 번 계산해 본다(정적 검사는 컬럼을 모른다)."""
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    problems = _check(p)
+    if not problems and metric and graphcheck.configured():
+        try:
+            graphcheck.preview(metric, None, str(p))
+        except ApiError as e:
+            problems = [e.message]
+    if problems:
+        p.write_text(before, encoding="utf-8")
+        raise ApiError("INVALID_ARGUMENT", "정의 검사(t2s check --static, 지표 한 번 계산)를 통과하지 못해 저장하지 않았습니다.",
+                       {"problems": problems[:10]}, status=422)
+
+
+def save_metric(dataset: str, name: str, body: dict[str, Any]) -> dict[str, Any]:
+    """지표를 초안으로 만들거나 고친다. 승인된 지표도 고치면 초안이 된다."""
+    p = path()
+    if not p:
+        raise ApiError("UPSTREAM_UNAVAILABLE", "시맨틱 정의 파일이 연결되지 않았습니다(DATAMATES_SEMANTIC_DIR).",
+                       status=503)
+    if not NAME_RE.match(name):
+        raise ApiError("INVALID_ARGUMENT", "지표 이름은 영문 소문자로 시작하고 소문자·숫자·밑줄만 씁니다.")
+    expr = (body.get("expression") or "").strip()
+    desc = " ".join((body.get("description") or "").split())
+    dtype = body.get("datatype") or ""
+    syns = [s.strip() for s in body.get("synonyms") or [] if str(s).strip()]
+    if not expr or not desc:
+        raise ApiError("INVALID_ARGUMENT", "식과 설명을 모두 적어 주세요.")
+    if dtype not in DATATYPES:
+        raise ApiError("INVALID_ARGUMENT", f"자료형은 {', '.join(DATATYPES)} 중 하나입니다.")
+    with _LOCK:
+        before = p.read_text(encoding="utf-8")
+        lines = before.splitlines()
+        _end, insert_at, mline, items = _locate(lines, dataset)
+        hit = next(((s, e) for n, s, e in items if n == name), None)
+        if hit:
+            item = _yaml().load(textwrap.dedent("\n".join(lines[hit[0]:hit[1]])))[0]
+        else:
+            item = CommentedMap([("name", name), ("expression", CommentedMap()), ("description", ""),
+                                 ("datatype", dtype), ("ai_context", CommentedMap())])
+        item["expression"]["sql"] = expr
+        item["description"] = desc
+        item["datatype"] = dtype
+        ctx = item.setdefault("ai_context", CommentedMap())
+        seq = CommentedSeq(syns)
+        seq.fa.set_flow_style()
+        if syns:
+            ctx["synonyms"] = seq
+        else:
+            ctx.pop("synonyms", None)
+        _ext_data(item)["status"] = "draft"
+        block = _dump_item(item)
+        if hit:
+            lines[hit[0]:hit[1]] = block
+        elif mline is None:
+            lines[insert_at:insert_at] = ["    metrics:", *block]
+        else:
+            lines[insert_at:insert_at] = block
+        _bump(lines)
+        _write(p, lines, before, f"{dataset}.{name}")
+    return state()
+
+
+def delete_metric(dataset: str, name: str) -> dict[str, Any]:
+    """초안 지표만 지운다. 승인된 지표를 없애는 것은 Git 에서 한다."""
+    p = path()
+    if not p:
+        raise ApiError("UPSTREAM_UNAVAILABLE", "시맨틱 정의 파일이 연결되지 않았습니다.", status=503)
+    with _LOCK:
+        before = p.read_text(encoding="utf-8")
+        lines = before.splitlines()
+        _end, _ins, mline, items = _locate(lines, dataset)
+        hit = next(((s, e) for n, s, e in items if n == name), None)
+        if not hit:
+            raise not_found(f"지표 {dataset}.{name}")
+        item = _yaml().load(textwrap.dedent("\n".join(lines[hit[0]:hit[1]])))[0]
+        if graphcheck._ext(item).get("status", "draft") != "draft":
+            raise ApiError("CONFLICT", "승인된 지표는 화면에서 지우지 않습니다. Git 에서 PR 로 지워 주세요.", status=409)
+        del lines[hit[0]:hit[1]]
+        if len(items) == 1 and mline is not None:
+            del lines[mline]                            # 빈 «metrics:» 는 null 이 되어 규격 오류다
+        _write(p, lines, before)
+    return state()
+
+
+if __name__ == "__main__":
+    # 자가 점검 (t2s·그래프 없이): 고친 지표 덩어리 밖의 줄은 한 글자도 바뀌지 않는다.
+    import tempfile
+    from unittest.mock import patch
+
+    src = textwrap.dedent("""\
+        name: m
+        nonportable_extensions:
+          - vendor_name: TEXT2SQL
+            data:
+              revision: 4
+        datasets:
+          - name: orders
+            source: orders
+            fields:
+              - name: order_id
+                expression: {sql: order_id}
+            metrics:
+              - name: order_count
+                expression:
+                  sql: COUNT(*)
+                description: >-
+                  주문 수
+                datatype: Integer
+                ai_context:
+                  synonyms: [주문 건수]
+                nonportable_extensions:
+                  - vendor_name: TEXT2SQL
+                    data:
+                      status: approved
+                      expected: {total: 3}
+
+          - name: items
+            source: items
+            fields:
+              - name: price
+                expression: {sql: price}
+        relationships:
+          - name: r
+        """)
+    with tempfile.TemporaryDirectory() as tmp:
+        f = Path(tmp) / "d.yaml"
+        f.write_text(src, encoding="utf-8")
+        env = {"DATAMATES_SEMANTIC_DIR": tmp, "DATAMATES_SEMANTIC_DEFINITION": "d.yaml"}
+        with patch.dict(os.environ, env), patch(f"{__name__}._check", return_value=[]), \
+                patch(f"{__name__}.state", return_value={}), \
+                patch.object(graphcheck, "configured", return_value=True), \
+                patch.object(graphcheck, "explore", return_value={"revision": 4}), \
+                patch.object(graphcheck, "preview", return_value={}):
+            save_metric("items", "price_total", {"expression": "SUM(price)", "description": "가격 합",
+                                                 "datatype": "Decimal", "synonyms": ["매출"]})
+            save_metric("orders", "order_count", {"expression": "COUNT(DISTINCT order_id)",
+                                                  "description": "주문 수", "datatype": "Integer"})
+            got = YAML(typ="safe").load(f.read_text(encoding="utf-8"))
+            oc = got["datasets"][0]["metrics"][0]
+            assert oc["expression"]["sql"] == "COUNT(DISTINCT order_id)", oc
+            assert oc["nonportable_extensions"][0]["data"] == {"status": "draft", "expected": {"total": 3}}, oc
+            assert "synonyms" not in oc["ai_context"], oc
+            pt = got["datasets"][1]["metrics"][0]
+            assert pt["name"] == "price_total" and pt["ai_context"]["synonyms"] == ["매출"], pt
+            assert got["nonportable_extensions"][0]["data"]["revision"] == 5    # 한 번만 오른다
+            assert got["relationships"] == [{"name": "r"}]
+            text = f.read_text(encoding="utf-8")
+            assert "      - name: order_id\n        expression: {sql: order_id}\n" in text
+            assert "\n\n  - name: items\n" in text, text                     # 데이터셋 사이 빈 줄 유지
+            try:
+                delete_metric("orders", "nope")
+                raise AssertionError("없는 지표를 지웠다")
+            except ApiError:
+                pass
+            delete_metric("items", "price_total")
+            assert "price_total" not in f.read_text(encoding="utf-8")
+            assert "metrics" not in YAML(typ="safe").load(f.read_text(encoding="utf-8"))["datasets"][1]
+            with patch(f"{__name__}._check", return_value=["문제"]):
+                keep = f.read_text(encoding="utf-8")
+                try:
+                    save_metric("orders", "bad_one", {"expression": "X", "description": "d", "datatype": "Integer"})
+                    raise AssertionError("검사 실패인데 저장했다")
+                except ApiError:
+                    assert f.read_text(encoding="utf-8") == keep               # 되돌렸다
+    print("ossie OK")

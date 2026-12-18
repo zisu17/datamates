@@ -87,11 +87,25 @@ semantic-graph publish definitions/olist/sales.ossie.yaml --tenant olist_dbx --s
 | 시험용 MCP 서버 (127.0.0.1:8099) | 떠 있다. DataMates 컨테이너가 이 서버를 본다 |
 | Silver `order_items` | 컬럼 이름을 바꿨다가 되돌려 다시 빌드했다. 지금은 원래대로다 |
 
-## 아직 남은 것 (사용자님 손이 필요한 것)
+## 운영 반영 (2026-12-17)
+
+| 단계 | 결과 |
+|---|---|
+| PR | [semantic-definitions#1](https://github.com/zisu17/semantic-definitions/pull/1), [text2sql-mcp#1](https://github.com/zisu17/text2sql-mcp/pull/1)을 `main`에 합쳤다. 합친 코드는 시험한 패치와 같다 |
+| MCP 0.5.0 | 이미지 게시 워크플로 성공. Railway 서비스 `text2sql-graph-mcp`가 새 이미지(`sha256:7c4cb64…`)로 떠 있다 |
+| AuraDB | `olist_dbx`를 계보까지 게시했다(관계 457, `BUILT_FROM` 78). 예전 `olist`는 게시 전후가 같다(노드 158, 관계 307). 새 MCP 코드로 검색·영향도·테이블 계보 조회가 된다 |
+| GitHub Secrets·Variables | Secrets 4개(사용자가 넣음), Variables 7개(`GRAPH_TENANT=olist_dbx`, `GRAPH_SOURCE_ID=databricks`, `GRAPH_CATALOG=olist`, `GRAPH_SCHEMA=silver`, `T2S_REF=main`, `NEO4J_DATABASE`, `GRAPHDB_DEPLOY_ENABLED=true`) |
+| CI | PR 검사 세 단계와 자동 게시가 GitHub 러너에서 성공했다. 게시 뒤에도 `BUILT_FROM`이 그대로이고 노드 수가 늘지 않았다 |
+| 전환 | Railway의 `GRAPH_TENANT`를 `olist` → `olist_dbx`로 바꿨다. 새 배포 성공(17:41) |
+
+하다가 고친 것: 운영 AuraDB는 데이터베이스 이름이 `neo4j`가 아니라 인스턴스 ID다. 게시 워크플로가 `NEO4J_DATABASE`를 넘기도록 고쳤다([semantic-definitions#2](https://github.com/zisu17/semantic-definitions/pull/2)).
+
+되돌리는 법: Railway의 `GRAPH_TENANT`를 `olist`로 돌린다. 예전 그래프는 그대로 남아 있다.
+
+## 아직 남은 것
 
 | 남은 것 | 왜 |
 |---|---|
-| 두 패치를 각 저장소에 반영하고 PR 올리기 | 다른 저장소라 여쭙고 진행한다 |
-| GitHub Secrets·Variables 바꾸기 | 게시 CI가 일반 러너로 가면 `GRAPH_DATABASE_URL`이 Databricks 주소여야 한다. 지금 값(SQLite 경로)으로는 실패한다. 표는 semantic-definitions `docs/graphdb.md`의 CI 절 |
-| AuraDB에 `olist_dbx` 게시, Railway의 `GRAPH_TENANT` 바꾸기 | 운영 그래프라 직접 하시는 편이 맞다. 되돌리려면 `GRAPH_TENANT=olist`로 돌리면 된다 |
-| MCP 서버 0.5.0 배포 | Railway에 새 이미지를 올려야 새 도구와 `/read` 경로가 생긴다 |
+| 운영 MCP 서버에 도구를 직접 불러 보는 확인 | 운영 토큰(`MCP_API_TOKEN`)이 이 컴퓨터에 없다. `/healthz`만 봤다. t2s 플러그인으로 질문 하나를 던져 보면 된다 |
+| CI용 Databricks 토큰 바꾸기 | 지금 토큰은 2026-12-31에 만료된다. 만료가 긴 읽기 전용 토큰을 만든 뒤 `scripts/phase3/set_secrets.sh`를 다시 돌린다 |
+| 물리 계보 자동 게시 | dbt 모델이 바뀌면 `--lineage` 게시를 손으로 돌린다(위 «그래프에 물리 계보를 게시하는 법») |

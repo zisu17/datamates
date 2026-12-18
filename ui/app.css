@@ -1322,7 +1322,7 @@ html,body{overflow:hidden}
 
 /* ── 메타 관리 ────────────────────────────────────────────────
    문서형 화면의 폭·카드·표·버튼 토큰은 기존 규칙을 그대로 쓰고, 이 화면에
-   필요한 목록/상세 배치와 필드 행만 정의한다. */
+   필요한 목록/상세 배치와 초안 입력 칸만 정의한다. */
 .meta-page{display:flex;flex-direction:column;gap:16px;max-width:none;overflow:hidden}
 .meta-page>.page-h{margin-bottom:0}
 .meta-kpis{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;flex:none}
@@ -1341,34 +1341,15 @@ html,body{overflow:hidden}
 .meta-detail-h{height:56px;padding:0 16px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line);
   position:sticky;top:0;background:var(--surface);z-index:3}
 .meta-detail-t{font-size:var(--fs-strong);font-weight:var(--fw-semi);color:var(--ink)}
-.meta-form-grid,.meta-modal-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 14px;padding:16px}
-.meta-form-grid label,.meta-modal-form label{display:flex;flex-direction:column;gap:5px;font-size:var(--fs-sm);color:var(--muted)}
-.meta-form-grid .wide,.meta-modal-form .wide{grid-column:1/-1}.meta-modal-form{padding:0}
-.meta-fields{margin:0 16px 16px;border:1px solid var(--line);border-radius:var(--r-m);overflow:hidden}
-.meta-fields-h{min-height:48px;padding:8px 12px;display:flex;align-items:center;gap:8px;background:var(--surface-2);
-  border-bottom:1px solid var(--line)}
-.meta-field-list{display:flex;flex-direction:column}
-.meta-field-row{display:grid;grid-template-columns:minmax(130px,1.05fr) minmax(130px,1fr) minmax(160px,1.25fr)
-  minmax(92px,.65fr) minmax(100px,.7fr) 30px;gap:7px;padding:8px 10px;border-bottom:1px solid var(--line);align-items:center}
-.meta-field-row:last-child{border-bottom:0}.meta-field-row>.inp{height:30px;font-size:var(--fs-sm)}
-.meta-field-row>.meta-grans{grid-column:1/-1;display:flex;gap:12px;padding:2px 2px 0;font-size:var(--fs-cap);color:var(--muted)}
-.meta-grans label{display:flex;align-items:center;gap:4px}.meta-field-x{width:28px;height:28px}
-.meta-field-empty,.meta-empty{padding:30px;text-align:center;color:var(--muted);font-size:var(--fs-sm)}
+.meta-modal-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 14px;padding:16px}.meta-modal-form label{display:flex;flex-direction:column;gap:5px;font-size:var(--fs-sm);color:var(--muted)}.meta-modal-form .wide{grid-column:1/-1}.meta-modal-form{padding:0}
+.meta-empty{padding:30px;text-align:center;color:var(--muted);font-size:var(--fs-sm)}
 .meta-tab-body{min-height:0;overflow:auto;display:flex;flex-direction:column;gap:12px}
-.meta-tab-head{display:flex;align-items:center;gap:12px;min-height:48px}.meta-tab-head>.btn{margin-left:auto}
-.meta-two{display:grid;grid-template-columns:minmax(680px,1fr) 320px;gap:12px;align-items:start}
-.meta-metric-table .th,.meta-metric-table .tr{--cols:1.1fr 1.45fr 1fr 1fr .65fr}
-.meta-glossary-table .th,.meta-glossary-table .tr{--cols:1fr 1.8fr .8fr .45fr}
-.meta-metric-table .tr,.meta-glossary-table .tr{width:100%;border-left:0;border-right:0;border-top:0;
-  background:var(--surface);text-align:left;color:var(--text);font-size:var(--fs-sm)}
-.meta-metric-table .tr.on,.meta-glossary-table .tr.on{background:var(--sel-o)}
-.meta-side-detail{position:sticky;top:0}.meta-label{display:block;margin-bottom:4px;font-size:var(--fs-cap);color:var(--muted)}
+.meta-tab-head{display:flex;align-items:center;gap:12px;min-height:48px}.meta-tab-head>div:first-child{flex:1}
+.meta-label{display:block;margin-bottom:4px;font-size:var(--fs-cap);color:var(--muted)}
 .meta-tech{display:flex;align-items:center;gap:6px;padding:10px;border-radius:var(--r-s);background:var(--surface-2);
   font-size:var(--fs-sm);flex-wrap:wrap}.meta-tech .ic{color:var(--faint)}
-.meta-links{display:flex;gap:6px;flex-wrap:wrap}.meta-links .tag{height:auto;min-height:24px;padding:3px 7px;white-space:normal}
-.meta-definition{line-height:1.65}.meta-link-select{height:auto!important;padding:4px;background-image:none!important}
-.meta-link-select option{padding:6px;border-radius:3px}.meta-link-select option:checked{background:var(--sel-o)}
-@media(max-width:1180px){.meta-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}.meta-two{grid-template-columns:1fr}.meta-side-detail{position:static}}
+.meta-definition{line-height:1.65}
+@media(max-width:1180px){.meta-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:900px){.meta-work{grid-template-columns:230px minmax(0,1fr)}.meta-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 /* 클릭 영역 · 컴포넌트 크기 통일 */
 .lp-add{width:24px;height:24px}

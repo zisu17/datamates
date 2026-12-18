@@ -81,7 +81,15 @@ docker compose --env-file .env -f docker/compose.yml -f docker/compose.superset.
 
 Airflow는 첫 실행 때 메타데이터 데이터베이스를 초기화하므로 준비에 시간이 걸릴 수 있습니다. Data Mates는 기동할 때 Superset에 Databricks 연결(`Data Mates 웨어하우스 (Databricks)`)을 만들거나 갱신합니다.
 
-시맨틱 그래프(Graph MCP 서버)를 쓰면 `.env`에 `DATAMATES_GRAPH_URL`과 `DATAMATES_GRAPH_TOKEN`을 넣습니다. 홈 화면이 «시맨틱 정의가 읽는 컬럼이 창고에 아직 있는가»를 확인하고, 어긋나면 맨 위에 경고를 띄웁니다. 비우면 이 확인을 건너뜁니다.
+시맨틱 그래프(Graph MCP 서버)를 쓰면 `.env`에 `DATAMATES_GRAPH_URL`과 `DATAMATES_GRAPH_TOKEN`을 넣습니다. 그러면 세 가지가 켜집니다. 비우면 모두 건너뜁니다.
+
+- 홈 화면이 «시맨틱 정의가 읽는 컬럼이 창고에 아직 있는가»를 확인하고, 어긋나면 맨 위에 경고를 띄웁니다.
+- 메타 관리가 Git의 시맨틱 정의(그래프에 게시된 버전)를 보여 주고, 지표 값을 `t2s compile --run`으로 계산해 보여 줍니다.
+- 모델 SQL을 저장하기 전에, 정의가 쓰는 컬럼이 없어지면 경고합니다.
+
+메타 관리에서 지표를 고치려면 `semantic-definitions` 저장소를 받아 두고 `.env`에 `DATAMATES_SEMANTIC_DIR`(그 폴더)와 `DATAMATES_SEMANTIC_DEFINITION`(그 안의 정의 파일 경로)을 넣습니다. 화면에서 저장한 지표는 그 파일에 **초안**으로 쓰입니다. 저장할 때 `t2s check --static`으로 검사하고 그 지표를 한 번 계산해 봅니다. 통과하지 못하면 파일을 되돌립니다. 승인은 그 저장소에 PR을 올려 병합하는 것이고, 병합하면 CI가 그래프에 게시합니다.
+
+지표 값 계산과 저장 전 검사에는 `t2s`가 필요합니다. 컨테이너에는 이미지 안에 들어 있습니다. 호스트에서 띄울 때는 `DATAMATES_T2S_BIN`에 `t2s` 실행 파일 경로를 줍니다(기본값 `t2s`).
 
 ## 호스트에서 애플리케이션 개발
 
