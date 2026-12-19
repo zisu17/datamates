@@ -38,7 +38,10 @@ async function anaLoadMarts() {
 
 async function anaLoad(force) {
   if (ANA.loading) return;
-  if (!force && ANA.data) return;
+  /* 실패도 받은 결과로 친다. 실패한 뒤 다시 그릴 때마다 또 부르면
+     실패 → 다시 그리기 → 또 부르기 … 로 끝없이 돌아 화면이 멈춘다.
+     다시 부르는 것은 force(다시 시도 버튼·삭제·저장 뒤)뿐이다. */
+  if (!force && (ANA.data || ANA.error)) return;
   ANA.loading = true;
   try {
     const st = await api('/analytics/status');
@@ -181,7 +184,9 @@ function anaTabStrip() {
    요약을 «차트 N» 으로 쓰지 않는 이유는 그 값이 대시보드마다 추가 요청을 부르기
    때문이다 — 목록 하나 그리려고 N 번을 더 부르게 된다. 이미 받아 온 모델 수를 쓴다. */
 function anaCard(it) {
-  const tags = String(it.desc || '').split(',').map(x => x.trim()).filter(Boolean);
+  /* 칩은 연결된 데이터 목록에서 만든다. desc 는 그 이름을 이은 글인데, 없을 때는
+     «연결된 데이터 없음» 문구가 들어 있어 그 문구가 데이터 이름처럼 칩이 됐다. */
+  const tags = (it.models || []).map(m => m.name).filter(Boolean);
   const hidden = Math.max(tags.length - 3, 0);
   const nModel = (it.models || []).length;
   const stale = !!it.needsRefresh;
@@ -200,11 +205,11 @@ function anaCard(it) {
       </div>
     </div>
     <div class="dc-card-b">
-      <div class="row g4" style="flex-wrap:wrap">
-        ${tags.length
+      <div class="row g4" style="flex-wrap:wrap;min-height:20px">
+        ${tags.length   /* 없다는 말은 제목 아래 줄이 이미 한다 — 칩으로 한 번 더 쓰지 않는다 */
           ? tags.slice(0, 3).map(t => `<span class="ana-tag">${esc(t)}</span>`).join('')
             + (hidden ? `<span class="ana-tag more">+${hidden}</span>` : '')
-          : '<span class="ana-tag">연결된 데이터 없음</span>'}
+          : ''}
       </div>
       <div class="dc-kv">
         <span>마지막 업데이트</span><span>${esc(anaWhen(it.dataUpdated) || '—')}</span>
@@ -293,8 +298,11 @@ function anaListView(host) {
   scroll.appendChild(inner); host.appendChild(scroll);
 
   if (ANA.error) {
-    inner.appendChild(el(`<div class="ana-empty">${esc(ANA.error)}<br>
-      잠시 후 다시 시도해 주세요.</div>`));
+    const box = el(`<div class="ana-empty">${esc(ANA.error)}<br>
+      잠시 후 다시 시도해 주세요.<br>
+      <button class="btn" style="margin-top:12px">다시 시도</button></div>`);
+    $('button', box).onclick = () => { ANA.error = null; anaLoad(true); render(); };
+    inner.appendChild(box);
     return;
   }
   if (!ANA.data) { inner.appendChild(el('<div class="ana-empty">불러오는 중…</div>')); return; }
