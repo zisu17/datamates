@@ -1717,6 +1717,8 @@ html,body{overflow:hidden}
 .ana-name::placeholder{color:var(--faint);font-weight:var(--fw-semi)}
 
 .inp.sm{height:28px;font-size:var(--fs-sm);padding:0 8px}
+/* 검색칸(.srch)의 작은 입력도 아이콘 자리를 비운다 — 위 padding 이 .srch input 을 이겨 글자가 아이콘 밑으로 들어갔다 */
+.srch .inp.sm{padding-left:32px}
 .menu button.dngr{color:var(--err)}
 .menu button.dngr .ic{color:var(--err)}
 

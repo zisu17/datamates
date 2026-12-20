@@ -137,7 +137,9 @@ function topbar() {
       ><span class="brand-l"><span class="brand-w1">DATA</span><span class="brand-w2"> MATES</span></span></button>
     <nav class="gnav" aria-label="전체 페이지 이동"></nav>
     <button class="iconbtn" id="btnHelp" title="현재 메뉴 사용법" style="margin-left:auto">${ic('help')}</button>
-    <button class="iconbtn" id="btnNoti" title="알림">${ic('bell')}<span class="dot-n"></span></button>
+    <button class="iconbtn" id="btnNoti" title="알림">${ic('bell')}${
+      /* 점은 볼 알림(실패·주의)이 있을 때만 — 늘 찍혀 있으면 «알림 있음» 을 알릴 수 없다 */
+      NOTIS.some(n => n.k === 'err' || n.k === 'warn') ? '<span class="dot-n"></span>' : ''}</button>
     <button class="iconbtn" id="btnMe" title="환경 설정">${ic('set')}</button>
   </header>`);
   $('#brandHome', t).onclick = () => { if (S.page !== 'home') go('home'); };
@@ -201,7 +203,8 @@ function modal(html, opts) {
 }
 
 function notiModal() {
-  const h = `<div class="modal-h"><span class="modal-t">알림</span><span class="bdg err">${NOTIS.filter(n=>n.k==='err').length}</span>
+  const nErr = NOTIS.filter(n => n.k === 'err').length;
+  const h = `<div class="modal-h"><span class="modal-t">알림</span>${nErr ? `<span class="bdg err">${nErr}</span>` : ''}
       <button class="iconbtn sp" data-close>${ic('x')}</button></div>
     <div class="modal-b"><div class="col g10">
       ${NOTIS.map((n, i) => `<button class="card" data-n="${i}" style="text-align:left;cursor:pointer;padding:12px 14px;flex-direction:row;gap:10px;align-items:flex-start">

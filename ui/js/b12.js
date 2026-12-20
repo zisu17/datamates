@@ -53,9 +53,8 @@ function settingsModal() {
       <div class="fr"><span class="fr-l">기본 실행 환경</span>
         <select class="inp" id="stEnv">${Object.entries(ENVS).map(([k, v]) => `<option value="${k}" ${S.env === k ? 'selected' : ''}>${v.label}</option>`).join('')}</select></div>
       <div class="fr"><span class="fr-l">알림</span>
-        <label class="chkrow"><input type="checkbox" class="chk" checked> 데이터에 문제가 생기면 알림</label>
-        <label class="chkrow"><input type="checkbox" class="chk" checked> 파이프라인 실패 알림</label>
-        <label class="chkrow"><input type="checkbox" class="chk"> 매 실행 결과 알림</label></div>
+        <!-- 체크칸이 있었지만 어디에도 저장되지 않았다(서버에 알림 설정이 없다). 저장되는 척하지 않는다. -->
+        <span class="t12 fnt">알림 설정은 준비 중입니다. 지금은 종 아이콘이 실패하거나 실행 중인 파이프라인을 보여 줍니다.</span></div>
 
     </div></div>
     <div class="modal-f"><button class="btn sp" data-close>취소</button><button class="btn pri" id="stOk">저장</button></div>`;
