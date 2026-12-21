@@ -274,8 +274,16 @@ pageHome = function () {
                       bytes: etcBytes,
                       tip: '관측(Elementary) 이력 · 임시 테이블 · 지워진 테이블의 잔여 파일' }] : []),
   ] : [];
-  const maxRun = Math.max(1, ...H.daily.map(d => d.nodeRuns || 0));
-  const failDays = H.daily.reduce((a, d) => a + (d.nodeFails || 0), 0);
+  /* 서버는 실행이 있던 날만 준다(history.daily — 0 으로 채우면 실패로 읽힌다).
+     그대로 늘어놓으면 하루치 막대가 카드 폭을 다 차지하고 축 양 끝이 같은 날이
+     된다. 오늘까지 14일 칸을 깔고 그 날짜 칸에 올린다(서버 날짜도 DM_TZ 기준). */
+  const dayKey = (t) => new Intl.DateTimeFormat('en-CA', { timeZone: DM_TZ }).format(t);
+  const DAYS = Array.from({ length: 14 }, (_, k) => {
+    const date = dayKey(new Date(Date.now() - (13 - k) * 864e5));
+    return H.daily.find(d => String(d.date).slice(0, 10) === date) || { date };
+  });
+  const maxRun = Math.max(1, ...DAYS.map(d => d.nodeRuns || 0));
+  const failDays = DAYS.reduce((a, d) => a + (d.nodeFails || 0), 0);
 
   const cVol = el(`<section class="card" style="display:flex;flex-direction:column">
     <div class="card-h"><span class="card-t">저장소</span>
@@ -316,21 +324,21 @@ pageHome = function () {
         /* 막대를 감싸는 칸이 따로 있다. 막대는 높이가 제각각이라 낮은 날은
            겨눌 자리가 몇 픽셀뿐인데, 칸을 가리키면 그 날이 잡힌다. */
         : `<div style="display:flex;align-items:flex-end;gap:4px;height:56px">
-            ${H.daily.map((d, i) => {
+            ${DAYS.map((d, i) => {
               const tot = d.nodeRuns || 0, bad = d.nodeFails || 0;
-              const hh = Math.max(8, Math.round(56 * tot / maxRun));
+              const hh = tot ? Math.max(8, Math.round(56 * tot / maxRun)) : 2;   // 없는 날은 바닥선만
               const eh = tot ? Math.round(hh * bad / tot) : 0;
-              const last = i === H.daily.length - 1;
+              const last = i === DAYS.length - 1;
               return `<div class="bar-seg" data-day="${i}" style="flex:1;height:100%;
                 display:flex;align-items:flex-end;opacity:${last ? 1 : .45}">
                 <div style="width:100%;height:${hh}px;display:flex;flex-direction:column;
                   justify-content:flex-end;border-radius:3px 3px 0 0;overflow:hidden;
                   background:var(--surface-3)">
                   ${eh ? `<div style="height:${eh}px;background:var(--err)"></div>` : ''}
-                  <div style="flex:1;background:var(--pri)"></div></div></div>`;
+                  ${tot ? '<div style="flex:1;background:var(--pri)"></div>' : ''}</div></div>`;
             }).join('')}</div>
-          <div class="row"><span class="t11 fnt f1">${esc(mmdd(H.daily[0].date))}</span>
-            <span class="t11 fnt">${esc(mmdd(H.daily[H.daily.length - 1].date))}</span></div>
+          <div class="row"><span class="t11 fnt f1">${esc(mmdd(DAYS[0].date))}</span>
+            <span class="t11 fnt">${esc(mmdd(DAYS[DAYS.length - 1].date))}</span></div>
           <div class="chart-tip" id="dayTip" hidden style="right:0;top:-8px;transform:translateY(-100%)"></div>`}
       </div>
     </div></section>`);
@@ -365,11 +373,12 @@ pageHome = function () {
       x.style.opacity = k === dayEls.length - 1 ? '1' : '.45';
     });
     dayEls.forEach(e => {
-      const i = +e.dataset.day, d = H.daily[i];
+      const i = +e.dataset.day, d = DAYS[i];
       e.onmouseenter = () => {
         dayEls.forEach((x, k) => { x.style.opacity = k === i ? '1' : '.25'; });
         const bad = d.nodeFails || 0;
-        dayTip.textContent = `${mmdd(d.date)} · 실행 ${(d.nodeRuns || 0).toLocaleString('ko-KR')}건`
+        dayTip.textContent = !d.nodeRuns ? `${mmdd(d.date)} · 실행 없음`
+          : `${mmdd(d.date)} · 실행 ${d.nodeRuns.toLocaleString('ko-KR')}건`
           + (bad ? ` · 실패 ${bad}건` : '') + ` · ${fmtDur(d.buildSeconds)}`;
         dayTip.hidden = false;
         tipAt(dayTip, e);
