@@ -6,6 +6,7 @@ DataMates 가 dbt 프로젝트 파일을 쓰는 것과 같은 방식이다.
 
   - 화면에서 저장한 지표는 항상 draft 다. 승인은 Git PR 병합이고, 병합하면 CI 가 그래프에 게시한다.
   - 저장할 때마다 `t2s check --static` 으로 검사한다. 문제가 있으면 파일을 저장 전으로 되돌린다.
+  - 저장 전에 값만 보려면 preview_metric 을 쓴다. 지표를 끼운 임시 사본으로 계산하고, 정의 파일은 그대로 둔다.
   - 파일 전체를 다시 쓰지 않는다. 고친 지표 한 덩어리(와 정의 번호 한 줄)만 바꾼다 —
     이 파일은 목록 들여쓰기가 두 가지로 섞여 있어, 통째로 다시 쓰면 수백 줄이 바뀐다.
   - 게시된 정의와의 차이는 그래프(graphcheck.explore)와 견줘서 보여 준다.
@@ -18,6 +19,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import textwrap
 import threading
 from pathlib import Path
@@ -180,53 +182,86 @@ def _write(p: Path, lines: list[str], before: str, metric: str | None = None) ->
                        {"problems": problems[:10]}, status=422)
 
 
-def save_metric(dataset: str, name: str, body: dict[str, Any]) -> dict[str, Any]:
-    """지표를 초안으로 만들거나 고친다. 승인된 지표도 고치면 초안이 된다."""
+def _file() -> Path:
     p = path()
     if not p:
         raise ApiError("UPSTREAM_UNAVAILABLE", "시맨틱 정의 파일이 연결되지 않았습니다(DATAMATES_SEMANTIC_DIR).",
                        status=503)
+    return p
+
+
+def _fields(name: str, body: dict[str, Any], need_description: bool = True) -> tuple[str, str, str, list[str]]:
+    """화면이 보낸 지표 값 검사 → (식, 설명, 자료형, 동의어)."""
     if not NAME_RE.match(name):
         raise ApiError("INVALID_ARGUMENT", "지표 이름은 영문 소문자로 시작하고 소문자·숫자·밑줄만 씁니다.")
     expr = (body.get("expression") or "").strip()
     desc = " ".join((body.get("description") or "").split())
     dtype = body.get("datatype") or ""
     syns = [s.strip() for s in body.get("synonyms") or [] if str(s).strip()]
-    if not expr or not desc:
-        raise ApiError("INVALID_ARGUMENT", "식과 설명을 모두 적어 주세요.")
+    if not expr or (need_description and not desc):
+        raise ApiError("INVALID_ARGUMENT", "식과 설명을 모두 적어 주세요." if need_description else "식을 적어 주세요.")
     if dtype not in DATATYPES:
         raise ApiError("INVALID_ARGUMENT", f"자료형은 {', '.join(DATATYPES)} 중 하나입니다.")
+    return expr, desc, dtype, syns
+
+
+def _put(lines: list[str], dataset: str, name: str, expr: str, desc: str, dtype: str, syns: list[str]) -> None:
+    """lines 에서 그 지표 덩어리만 초안으로 바꿔 끼운다(없으면 새로 넣는다). 설명이 비면 있던 설명을 둔다."""
+    _end, insert_at, mline, items = _locate(lines, dataset)
+    hit = next(((s, e) for n, s, e in items if n == name), None)
+    if hit:
+        item = _yaml().load(textwrap.dedent("\n".join(lines[hit[0]:hit[1]])))[0]
+    else:
+        item = CommentedMap([("name", name), ("expression", CommentedMap()), ("description", ""),
+                             ("datatype", dtype), ("ai_context", CommentedMap())])
+    item["expression"]["sql"] = expr
+    if desc:
+        item["description"] = desc
+    item["datatype"] = dtype
+    ctx = item.setdefault("ai_context", CommentedMap())
+    seq = CommentedSeq(syns)
+    seq.fa.set_flow_style()
+    if syns:
+        ctx["synonyms"] = seq
+    else:
+        ctx.pop("synonyms", None)
+    _ext_data(item)["status"] = "draft"
+    block = _dump_item(item)
+    if hit:
+        lines[hit[0]:hit[1]] = block
+    elif mline is None:
+        lines[insert_at:insert_at] = ["    metrics:", *block]
+    else:
+        lines[insert_at:insert_at] = block
+
+
+def save_metric(dataset: str, name: str, body: dict[str, Any]) -> dict[str, Any]:
+    """지표를 초안으로 만들거나 고친다. 승인된 지표도 고치면 초안이 된다."""
+    p = _file()
+    expr, desc, dtype, syns = _fields(name, body)
     with _LOCK:
         before = p.read_text(encoding="utf-8")
         lines = before.splitlines()
-        _end, insert_at, mline, items = _locate(lines, dataset)
-        hit = next(((s, e) for n, s, e in items if n == name), None)
-        if hit:
-            item = _yaml().load(textwrap.dedent("\n".join(lines[hit[0]:hit[1]])))[0]
-        else:
-            item = CommentedMap([("name", name), ("expression", CommentedMap()), ("description", ""),
-                                 ("datatype", dtype), ("ai_context", CommentedMap())])
-        item["expression"]["sql"] = expr
-        item["description"] = desc
-        item["datatype"] = dtype
-        ctx = item.setdefault("ai_context", CommentedMap())
-        seq = CommentedSeq(syns)
-        seq.fa.set_flow_style()
-        if syns:
-            ctx["synonyms"] = seq
-        else:
-            ctx.pop("synonyms", None)
-        _ext_data(item)["status"] = "draft"
-        block = _dump_item(item)
-        if hit:
-            lines[hit[0]:hit[1]] = block
-        elif mline is None:
-            lines[insert_at:insert_at] = ["    metrics:", *block]
-        else:
-            lines[insert_at:insert_at] = block
+        _put(lines, dataset, name, expr, desc, dtype, syns)
         _bump(lines)
         _write(p, lines, before, f"{dataset}.{name}")
     return state()
+
+
+def preview_metric(dataset: str, name: str, body: dict[str, Any]) -> dict[str, Any]:
+    """저장하지 않고 지표 값을 계산한다. body = save_metric 과 같은 값 + by(묶음 기준, 없어도 된다).
+
+    정의 파일 사본(임시 파일)에 이 지표를 끼워 t2s 로 계산하고 사본은 지운다. 정의 파일은 그대로다.
+    정적 검사(`t2s check --static`)는 하지 않는다 — 값을 보는 것이 목적이고, 저장할 때 검사한다."""
+    p = _file()
+    expr, desc, dtype, syns = _fields(name, body, need_description=False)
+    with _LOCK:                                         # 저장하는 중인 파일을 반쯤 읽지 않게
+        lines = p.read_text(encoding="utf-8").splitlines()
+    _put(lines, dataset, name, expr, desc, dtype, syns)
+    with tempfile.TemporaryDirectory(prefix="datamates-preview-") as tmp:
+        copy = Path(tmp) / p.name
+        copy.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return graphcheck.preview(f"{dataset}.{name}", body.get("by") or None, str(copy))
 
 
 def delete_metric(dataset: str, name: str) -> dict[str, Any]:
@@ -324,6 +359,33 @@ if __name__ == "__main__":
             delete_metric("items", "price_total")
             assert "price_total" not in f.read_text(encoding="utf-8")
             assert "metrics" not in YAML(typ="safe").load(f.read_text(encoding="utf-8"))["datasets"][1]
+
+            # 저장 전 미리보기: 지표를 끼운 사본으로 계산하고, 정의 파일은 그대로 둔다.
+            keep = f.read_text(encoding="utf-8")
+            seen: dict[str, Any] = {}
+
+            def fake_preview(metric: str, by: str | None, definition: str) -> dict[str, Any]:
+                seen.update(metric=metric, by=by, path=definition,
+                            doc=YAML(typ="safe").load(Path(definition).read_text(encoding="utf-8")))
+                return {"rows": [[1]]}
+
+            with patch.object(graphcheck, "preview", side_effect=fake_preview):
+                got = preview_metric("orders", "order_count", {"expression": "COUNT(order_id)", "datatype": "Integer",
+                                                               "by": "orders.order_id"})
+                assert got == {"rows": [[1]]}, got
+                assert f.read_text(encoding="utf-8") == keep                   # 정의 파일은 그대로
+                assert (seen["metric"], seen["by"]) == ("orders.order_count", "orders.order_id"), seen
+                oc = seen["doc"]["datasets"][0]["metrics"][0]
+                assert oc["expression"]["sql"] == "COUNT(order_id)" and oc["description"] == "주문 수", oc
+                assert not Path(seen["path"]).exists()                         # 사본은 지웠다
+                preview_metric("items", "price_sum", {"expression": "SUM(price)", "datatype": "Decimal"})
+                assert seen["doc"]["datasets"][1]["metrics"][0]["name"] == "price_sum", seen["doc"]
+                assert f.read_text(encoding="utf-8") == keep
+                try:
+                    preview_metric("orders", "order_count", {"expression": " ", "datatype": "Integer"})
+                    raise AssertionError("식 없이 계산했다")
+                except ApiError:
+                    pass
             with patch(f"{__name__}._check", return_value=["문제"]):
                 keep = f.read_text(encoding="utf-8")
                 try:

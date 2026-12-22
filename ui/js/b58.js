@@ -183,16 +183,34 @@ function metaMetricModal(metric) {
       <label class="wide"><span>식 (데이터셋 필드로 쓴 집계 SQL)</span><textarea class="inp mono" id="fmExpr" rows="3" placeholder="SUM(price) FILTER (WHERE order_status = 'delivered')">${esc(v.expression || '')}</textarea></label>
       <label><span>자료형</span><select class="inp" id="fmType">${['Integer', 'Decimal'].map(t => `<option ${t === v.datatype ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
       <label><span>동의어 (쉼표로 나눔)</span><input class="inp" id="fmSyn" value="${esc((v.synonyms || []).join(', '))}"></label>
+      <div class="card wide"><div class="card-h"><span class="card-t f1">저장 전 값 미리보기</span>
+        <select class="inp sm" id="fmBy" style="max-width:260px">${metaByOptions(META.graph)}</select>
+        <button class="btn sm" id="fmTry">${ic14('play')}계산해 보기</button></div>
+        <div class="card-b" id="fmPrev"><span class="t12 fnt">정의 파일은 그대로 두고, 이 내용을 끼운 사본으로 계산합니다.</span></div></div>
     </div><p class="t11 fnt" style="margin:10px 0 0">저장하면 초안이 됩니다. 정의 검사와 한 번 계산을 거쳐야 저장됩니다(수십 초 걸릴 수 있습니다).</p></div>
     <div class="modal-f"><button class="btn sp" data-close>취소</button><button class="btn pri" id="fmOk">초안 저장</button></div>`, { sm: false });
+  const body = () => ({ description: $('#fmDesc', m).value, expression: $('#fmExpr', m).value, datatype: $('#fmType', m).value,
+    synonyms: $('#fmSyn', m).value.split(',').map(s => s.trim()).filter(Boolean) });
+  $('#fmTry', m).onclick = async () => {
+    const btn = $('#fmTry', m), host = $('#fmPrev', m);
+    const ds = $('#fmDs', m).value, name = $('#fmName', m).value.trim();
+    // 이름이 비면 주소가 «…/metrics/ds//preview» 가 되어 앱이 모르는 경로(분석 엔진으로 넘어감)가 된다.
+    if (!name) { host.innerHTML = '<span class="t12" style="color:var(--err)">지표 이름을 먼저 적어 주세요.</span>'; return; }
+    btn.disabled = true; host.innerHTML = '<span class="t12 fnt">계산하는 중…</span>';
+    try {
+      const out = await api(`/semantic/local/metrics/${enc(ds)}/${enc(name)}/preview`,
+        { method: 'POST', body: JSON.stringify({ ...body(), by: $('#fmBy', m).value || null }) });
+      host.innerHTML = metaResultHtml(out);
+    } catch (e) {
+      host.innerHTML = `<span class="t12" style="color:var(--err)">${esc((e && e.message) || String(e))}</span>`;
+    } finally { btn.disabled = false; }
+  };
   $('#fmOk', m).onclick = async () => {
     const ok = $('#fmOk', m);
     const ds = $('#fmDs', m).value, name = $('#fmName', m).value.trim();
-    const body = { description: $('#fmDesc', m).value, expression: $('#fmExpr', m).value, datatype: $('#fmType', m).value,
-      synonyms: $('#fmSyn', m).value.split(',').map(s => s.trim()).filter(Boolean) };
     ok.disabled = true; ok.textContent = '검사하는 중…';
     try {
-      META.local = await api(`/semantic/local/metrics/${enc(ds)}/${enc(name)}`, { method: 'PUT', body: JSON.stringify(body) });
+      META.local = await api(`/semantic/local/metrics/${enc(ds)}/${enc(name)}`, { method: 'PUT', body: JSON.stringify(body()) });
       close(); toast('초안을 저장했습니다. semantic-definitions 에서 PR 을 올리세요.');
       META.sel = 'local:' + ds + '.' + name; META.prev = null; render();
     } catch (e) {
@@ -216,9 +234,14 @@ function metaPreviewDraw(host, key) {
   if (!p || p.key !== key) { host.innerHTML = '<span class="t12 fnt">기준을 고르고 «값 보기» 를 누르면 t2s 가 정의대로 계산합니다(창고가 꺼져 있으면 깨우는 데 수 초가 더 듭니다).</span>'; return; }
   if (p.state === 'loading') { host.innerHTML = '<span class="t12 fnt">계산하는 중…</span>'; return; }
   if (p.state === 'error') { host.innerHTML = `<span class="t12" style="color:var(--err)">${esc(p.error)}</span>`; return; }
-  // t2s 는 순서를 정하지 않는다. 묶음 기준(첫 컬럼) 순으로 보여 준다.
-  const o = p.out, rows = (o.by ? [...o.rows].sort((a, b) => String(a[0]).localeCompare(String(b[0]))) : o.rows).slice(0, 60);
-  host.innerHTML = `<div class="t11 fnt" style="margin-bottom:6px">${o.rows.length}행${o.truncated ? ' (잘림)' : ''} · ${o.elapsed}초</div>
+  host.innerHTML = metaResultHtml(p.out);
+}
+
+function metaResultHtml(o) {
+  /* 지표 값 표 — 게시된 지표의 미리보기와 초안 창의 저장 전 미리보기가 함께 쓴다.
+     t2s 는 순서를 정하지 않는다. 묶음 기준(첫 컬럼) 순으로 보여 준다. */
+  const rows = (o.by ? [...o.rows].sort((a, b) => String(a[0]).localeCompare(String(b[0]))) : o.rows).slice(0, 60);
+  return `<div class="t11 fnt" style="margin-bottom:6px">${o.rows.length}행${o.truncated ? ' (잘림)' : ''} · ${o.elapsed}초</div>
     <div style="max-height:320px;overflow:auto"><table style="border-collapse:collapse;font-size:var(--fs-cap);white-space:nowrap">
       <thead><tr>${o.columns.map(c => `<th style="position:sticky;top:0;background:var(--surface);border-bottom:1px solid var(--line);
         padding:6px 10px;text-align:left;font-weight:650">${esc(c)}</th>`).join('')}</tr></thead>

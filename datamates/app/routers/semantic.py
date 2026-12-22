@@ -1,7 +1,7 @@
 """시맨틱 API — 정본은 Git 의 시맨틱 정의(Ossie)다.
 
   /semantic/graph*  그래프에 게시된 정의 읽기, 지표 값 미리보기, 모델 수정 영향도 (graphcheck.py)
-  /semantic/local*  이 컴퓨터의 정의 파일에 지표 초안 쓰기 (ossie.py). 승인은 Git PR 병합이다
+  /semantic/local*  이 컴퓨터의 정의 파일에 지표 초안 쓰기, 저장 전 값 계산 (ossie.py). 승인은 Git PR 병합이다
   /semantic/drift   정의가 읽는 컬럼이 창고에 아직 있는지
 """
 
@@ -56,6 +56,12 @@ def get_local() -> dict[str, Any]:
 def put_local_metric(dataset: str, name: str, body: dict[str, Any]) -> dict[str, Any]:
     """지표 초안 쓰기. body = {expression, description, datatype, synonyms[]}. 승인된 지표도 고치면 초안이 된다."""
     return ossie.save_metric(dataset, name, body)
+
+
+@router.post("/local/metrics/{dataset}/{name}/preview")
+def post_local_metric_preview(dataset: str, name: str, body: dict[str, Any]) -> dict[str, Any]:
+    """저장하지 않고 지표 값을 계산한다. body = PUT 과 같은 값 + by?. 정의 파일은 바뀌지 않는다."""
+    return ossie.preview_metric(dataset, name, body)
 
 
 @router.delete("/local/metrics/{dataset}/{name}")
