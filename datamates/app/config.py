@@ -65,8 +65,24 @@ DATABASE_URL = os.environ.get(
         h=os.environ.get("POSTGRES_HOST", "localhost"),
         port=os.environ.get("POSTGRES_PORT", "5432")))
 
-# dbt 프로젝트 이름. manifest 의 다른 패키지(elementary 등)와 구분하는 기준이다.
-DBT_PROJECT_NAME = "analytics"
+
+
+def _project_name() -> str:
+    """dbt_project.yml 의 name. manifest 에서 우리 노드와 패키지(elementary 등)를 가르는 기준이다.
+
+    dbt 프로젝트는 저장소 밖에서 오므로 이름을 박아 두면 다른 프로젝트를 붙이는 순간
+    카탈로그가 통째로 빈다. 파일이 없으면 예전 기본값을 쓴다(파싱 전 화면이 죽지 않게).
+    """
+    import re
+    try:
+        text = (DBT_DIR / "dbt_project.yml").read_text(encoding="utf-8")
+    except OSError:
+        return "analytics"
+    m = re.search(r"^name:\s*['\"]?([A-Za-z0-9_]+)", text, re.M)
+    return m.group(1) if m else "analytics"
+
+
+DBT_PROJECT_NAME = _project_name()
 
 # API 가 만든 모델이 들어갈 디렉터리. 손으로 쓴 모델과 섞이지 않게 분리한다.
 # dbt 는 models/ 아래면 어디에 있든 같게 취급하므로 동작에는 차이가 없다.
