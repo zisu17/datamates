@@ -91,7 +91,7 @@ function metaGraphView(g, l, all, changes) {
     hits.forEach(m => {
       const row = el(`<button class="meta-item ${META.sel === m.key ? 'on' : ''}">
         <span class="c2 f1"><span class="b6 trunc">${esc(m.change ? m.ref : m.name)}</span>
-        <span class="sub trunc">${esc(m.description || '')}</span></span>
+        <span class="t11 mut trunc">${esc(m.description || '')}</span></span>
         ${m.change ? `<span class="bdg warn">${META_CHANGE[m.change]}</span>` : metaStatus(m.status)}</button>`);
       row.onclick = () => { META.sel = m.key; META.prev = null; META.by = ''; render(); };
       list.appendChild(row);

@@ -441,7 +441,7 @@
     const head = el(`<div class="cn-head">
       <div class="cn-head-t">
         <div><h1 class="page-t">수집 커넥터</h1>
-          <p class="page-d">전체 ${ING.length}개 · 원본을 그대로 <span class="mono">raw</span> 스키마에 적재합니다.</p></div>
+          <p class="page-d">전체 ${ING.length}개 · 원본을 그대로 <span class="mono">${esc(S.rawSchema || 'raw')}</span> 스키마에 적재합니다.</p></div>
         <div class="row g6" style="flex:none"></div></div></div>`);
     const acts = $('.cn-head-t .row', head);
     acts.appendChild(CHECKING
@@ -1873,7 +1873,7 @@
               (cfg.secret_params || []).includes(k) ? '••••••' : esc(String(cfg.params[k]))}</span></span>`).join('')]
         : null,
       st.kind === 'file' ? ['파일 형식', cfg.format === 'jsonl' ? 'JSON Lines' : `CSV · 구분자 «${esc(cfg.delimiter)}»`] : null,
-      ['적재 대상', `<span class="mono b6">raw.${esc(st.target || '—')}</span>`],
+      ['적재 대상', `<span class="mono b6">${esc(S.rawSchema || 'raw')}.${esc(st.target || '—')}</span>`],
       ['적재 방식', esc(LOAD_MODE[st.mode])],
       ['중복 기준', st.dedupe.length
         ? `<span class="mono">${esc(st.dedupe.join(', '))}</span> 기준 마지막 값 유지`
@@ -1909,7 +1909,7 @@
     }
 
     main.appendChild(el(`<div class="cn-note" style="margin:0">${ic14('info')}
-      <span class="f1">저장하면 <span class="mono">raw.${esc(st.target || '…')}</span> 이(가)
+      <span class="f1">저장하면 <span class="mono">${esc(S.rawSchema || 'raw')}.${esc(st.target || '…')}</span> 이(가)
       SOURCE 로 등록됩니다. 수집 주기와 실행 상태는 데이터 파이프라인 화면에서 봅니다.</span></div>`));
   }
 

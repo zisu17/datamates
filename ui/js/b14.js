@@ -535,7 +535,9 @@ function qDashView(main) {
     noRule ? `검증 미적용 ${noRule}개` : '모든 모델에 규칙이 걸려 있습니다'));
   kp.appendChild(qKpi('실패 규칙', qn(d ? d.errCount : 0),
     `경고 ${d ? d.warnCount : 0}건`,
-    { tone: 'var(--w-danger)', subTone: 'var(--w-warning)',
+    /* 색은 있을 때만 — 0 을 빨갛게 칠하면 문제가 없는데도 문제로 읽힌다(오류 행 카드와 같은 규칙) */
+    { tone: (d && d.errCount) ? 'var(--w-danger)' : null,
+      subTone: (d && d.warnCount) ? 'var(--w-warning)' : null,
       go: () => { S.qView = 'rules'; S.qStatus = '실패'; S.qPage = 1; render(); } }));
   kp.appendChild(qKpi('오류 행', qn(d ? d.errRows : 0),
     `규칙 ${d ? d.errRuleCount : 0}건에서 검출`,
@@ -579,13 +581,17 @@ function qTrendCard() {
 }
 
 /* 실행이 없는 날을 빈 구간으로 남기려면 x 를 «몇 번째 항목» 이 아니라 날짜로 잡아야
-   한다. 하루를 1 로 두고 첫날부터의 경과일을 좌표로 쓴다. 항목이 하나면 폭이 0 이
-   되므로 그때는 가운데 한 점만 찍는다. */
+   한다. 하루를 1 로 두고 첫날부터의 경과일을 좌표로 쓴다.
+   축은 고른 기간 전체(오늘까지 N일)다. 자료가 있는 첫날~끝날로 잡으면 하루치일 때
+   양 끝이 같은 날이 되고, 며칠치여도 기간이 실제보다 짧아 보인다. */
 function qTrendPlot(items) {
   const day = (v) => Date.parse(String(v).slice(0, 10) + 'T00:00:00Z') / 86400000;
-  const t0 = day(items[0].date), t1 = day(items[items.length - 1].date);
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: DM_TZ }).format(new Date());
+  const t1 = Math.max(day(today), day(items[items.length - 1].date));
+  const t0 = Math.min(t1 - ((QDAYS[S.qPeriod] || 7) - 1), day(items[0].date));
   const span = Math.max(1, t1 - t0);
-  const xOf = (v) => (items.length === 1 ? 50 : (day(v) - t0) / span * 100);
+  const xOf = (v) => (day(v) - t0) / span * 100;
+  const ymd = (t) => new Date(t * 86400000).toISOString().slice(0, 10);
 
   const vals = items.map(x => (x.passRate == null ? 0 : x.passRate));
   /* 축 아래끝 — 최솟값보다 낮은 5의 배수. 100 에 붙어 있는 날만 있으면 95 까지만
@@ -616,11 +622,11 @@ function qTrendPlot(items) {
       <div class="q-trend-dots"></div>
       <div class="q-trend-cross" hidden></div>
       <div class="q-trend-hit" tabindex="0" role="img"
-           aria-label="검증 통과율 추이 ${esc(dt(items[0].date))} ~ ${esc(dt(items[items.length - 1].date))}"></div>
+           aria-label="검증 통과율 추이 ${esc(dt(ymd(t0)))} ~ ${esc(dt(ymd(t1)))}"></div>
       <div class="chart-tip" hidden></div>
     </div>
-    <div class="q-trend-x"><span>${esc(dt(items[0].date))}</span>
-      <span>${esc(dt(items[items.length - 1].date))}</span></div>
+    <div class="q-trend-x"><span>${esc(dt(ymd(t0)))}</span>
+      <span>${esc(dt(ymd(t1)))}</span></div>
   </div>`);
 
   /* 점 — 계열 색 하나로 찍고, 실패가 있었던 날만 상태 색으로 바꾼다. 그 사실은
@@ -722,8 +728,9 @@ function qModelCard(all) {
     row.onclick = () => { S.qView = 'rules'; S.qModel = x.id; S.qPage = 1; render(); };
     b.appendChild(row);
   });
+  const under = stats.filter(x => x.s.score < 90).length;
   b.appendChild(el(`<div class="q-footrow"><span class="w-caption">기준 미달 모델 (90% 미만)</span>
-    <span class="w-sm w-num" style="color:var(--w-danger);font-weight:590">${stats.filter(x => x.s.score < 90).length}개</span></div>`));
+    <span class="w-sm w-num" style="${under ? 'color:var(--w-danger);' : ''}font-weight:590">${under}개</span></div>`));
   return c;
 }
 

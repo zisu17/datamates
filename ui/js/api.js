@@ -159,6 +159,7 @@
       b.envs.forEach(e => { ENVS[e.env] = { label: e.label, c: COLOR[e.env] || 'var(--accents-indigo)' }; });
       if (!ENVS[S.env]) S.env = b.defaultEnv || b.envs[0].env;
     }
+    S.rawSchema = b.rawSchema || 'raw';     // 수집이 적재하는 스키마(환경마다 다르다)
 
 
     restoreFolders();

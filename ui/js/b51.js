@@ -459,10 +459,11 @@
       + '<div class="tg-bar">'
       + '<button class="iconbtn" id="tgNew" title="새 폴더">' + ic14('folderp') + '</button>'
       + '<span class="sp"></span>'
-      + '<button class="t11" id="tgVis" title="카탈로그에 표시할 폴더 고르기"'
+      /* 폴더가 없으면 고를 것도 없다 — «0 of 0» 단추를 두지 않는다 */
+      + (totF ? '<button class="t11" id="tgVis" title="카탈로그에 표시할 폴더 고르기"'
       + ' style="display:flex;align-items:center;gap:4px;padding:2px 7px;border:1px solid var(--line);'
       + 'border-radius:999px;background:var(--surface-2);color:var(--muted);cursor:pointer">'
-      + onF + ' of ' + totF + ic14('chevd') + '</button>'
+      + '폴더 ' + onF + '/' + totF + ic14('chevd') + '</button>' : '')
       + '</div>'
       + '<div class="tg-srch"><div class="srch">' + ic14('search')
       + '<input class="inp" id="tgQ" placeholder="이름으로 검색" value="' + esc2(S.ctQ || '') + '"></div></div>'
@@ -478,7 +479,7 @@
     $('#tgQ', left).oninput = (e) => { S.ctQ = e.target.value; paintTree(ml, q(), { edit: true, item: itemRow }); };
     $('#mLTgl', left).onclick = () => { S.leftOpen = !S.leftOpen; render(); };
     $('#tgNew', left).onclick = () => newFolder('DATA MODEL', null);
-    $('#tgVis', left).onclick = (ev) => { ev.stopPropagation(); visPop(ev.currentTarget); };
+    if (totF) $('#tgVis', left).onclick = (ev) => { ev.stopPropagation(); visPop(ev.currentTarget); };
     if (sel.length) {
       $('#tgBH', left).onclick = () => { setHidden(sel, true); S.tgSel = []; };
       $('#tgBS', left).onclick = () => { setHidden(sel, false); S.tgSel = []; };
