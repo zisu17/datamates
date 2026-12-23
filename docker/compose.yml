@@ -188,6 +188,8 @@ services:
       DATABRICKS_TOKEN: ${DATABRICKS_TOKEN:-}
       DATABRICKS_TOKEN_READONLY: ${DATABRICKS_TOKEN_READONLY:-}
       DATABRICKS_CATALOG: ${DATABRICKS_CATALOG:-}
+      # 데이터셋을 여럿 두는 폴더(저장소 기준, 예: examples). 주면 위의 카탈로그는 «처음 여는 데이터셋» 이 된다.
+      DATAMATES_TENANTS_DIR: ${DATAMATES_TENANTS_DIR:-}
       # 수집이 적재하는 스키마(기본 raw). Olist 예제는 bronze 다.
       DATAMATES_RAW_SCHEMA: ${DATAMATES_RAW_SCHEMA:-raw}
       DATAMATES_TIMEZONE: ${DATAMATES_TIMEZONE:-Asia/Seoul}

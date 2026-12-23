@@ -29,11 +29,10 @@ import re
 import threading
 from typing import Any
 
-from .config import DBT_DIR, DBT_PROJECT_NAME, MANIFEST_PATH
-from . import manifest
+from . import config, manifest
 
 _lock = threading.Lock()
-_cache: dict[str, Any] = {"fp": None, "data": None}
+_cache = config.Scoped(fp=None, data=None)
 
 # SQL 파서의 방언은 현재 웨어하우스 엔진과 같아야 한다.
 SQL_DIALECT = "databricks"
@@ -110,9 +109,9 @@ def _compiled(entry: dict[str, Any]) -> str | None:
     path = entry.get("path") or ""
     if not path:
         return None
-    comp = DBT_DIR / "target" / "compiled" / DBT_PROJECT_NAME / path
+    comp = config.DBT_DIR / "target" / "compiled" / config.DBT_PROJECT_NAME / path
     try:
-        src = (DBT_DIR / path).stat().st_mtime_ns
+        src = (config.DBT_DIR / path).stat().st_mtime_ns
         if comp.stat().st_mtime_ns < src:
             return None
         return comp.read_text()
@@ -122,7 +121,7 @@ def _compiled(entry: dict[str, Any]) -> str | None:
 
 def _fingerprint() -> Any:
     try:
-        st = MANIFEST_PATH.stat()
+        st = config.MANIFEST_PATH.stat()
         return (st.st_mtime_ns, st.st_size)
     except OSError:
         return None
@@ -167,9 +166,9 @@ def _build() -> dict[str, Any]:
             prepared[e["id"]] = (done, None)
             continue
         try:
-            raw = (DBT_DIR / e["path"]).read_text()
+            raw = (config.DBT_DIR / e["path"]).read_text()
         except OSError:
-            prepared[e["id"]] = (None, "SQL 파일을 읽을 수 없습니다.")
+            prepared[e["id"]] = (None, "SQL 파일을 조회할 수 없습니다.")
             continue
         prepared[e["id"]] = _substitute(raw, e, phys_of)
 
@@ -207,6 +206,10 @@ def _build() -> dict[str, Any]:
 
     def cols_of(e: dict[str, Any]) -> list[list[str]]:
         return derived.get(e["id"]) or e["cols"]
+
+    # sqlglot 은 컬럼 이름을 소문자로 바꾸고 예약어는 따옴표로 감싼다. 테이블에 적힌 이름(aptNm)으로 되돌려야
+    # 화면과 그래프가 원본 컬럼에 이을 수 있다. Databricks 는 대소문자를 가리지 않으므로 소문자로 찾아도 하나다.
+    real = {e["id"]: {c[0].lower(): c[0] for c in cols_of(e)} for e in entries.values()}
 
     # sqlglot 이 select * 와 무접두 컬럼을 풀려면 스키마가 필요하다.
     # 컬럼을 끝내 모르는 테이블은 아예 넣지 않는다 — 빈 항목이 스키마를 무효화한다.
@@ -277,13 +280,13 @@ def _build() -> dict[str, Any]:
             for n in ln.walk():
                 x = n.expression
                 if isinstance(x, exp.Table):
-                    src_col = n.name.split(".")[-1]
+                    src_col = n.name.split(".")[-1].strip('"`')
                     if src_col == "*":
                         continue           # count(*) 류 — 특정 컬럼이 아니다
                     src_phys = f"{x.db}.{x.name}".lower() if x.db else x.name.lower()
                     src_id = id_by_phys.get(src_phys)
                     if src_id and src_id != e["id"]:
-                        inputs.append({"id": src_id, "col": src_col})
+                        inputs.append({"id": src_id, "col": real[src_id].get(src_col.lower(), src_col)})
                 elif tx_sql is None and isinstance(x, exp.Alias) \
                         and not isinstance(x.this, exp.Column):
                     # 가장 바깥의 «계산이 실제로 일어난» 식 하나만 기록한다.

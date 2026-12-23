@@ -144,7 +144,7 @@ def del_input(model_id: str, from_id: str) -> dict[str, Any]:
     _entry(model_id)
     raise ApiError(
         "GRAPH_SOURCE_INPUT",
-        "입력 관계는 SQL 의 ref() 로 정해집니다. SQL 탭에서 해당 ref() 를 지우고 저장하세요.",
+        "입력 관계는 SQL 의 ref() 로 결정됩니다. SQL 탭에서 해당 ref() 를 삭제한 후 저장하세요.",
         {"modelId": model_id, "fromId": from_id}, status=409)
 
 
@@ -230,4 +230,4 @@ def model_history(model_id: str, limit: int = 20) -> dict[str, Any]:
     } for h in store.history_list(model_id, limit)]
     return {"items": items, "total": len(items),
             "message": None if items else
-            "저장할 때마다 변경 이력이 자동으로 기록됩니다. 아직 기록된 변경이 없습니다."}
+            "변경 이력이 없습니다. 저장 시 자동으로 기록됩니다."}

@@ -39,6 +39,39 @@ export DBT_PROJECT_DIR=/absolute/path/to/your-dbt-project
 
 지정한 디렉터리에는 `dbt_project.yml`과 `profiles/profiles.yml`이 있어야 합니다. 프로필은 `type: databricks`이고, 대상 이름은 `local`, 접속 값은 `env_var`로 읽어야 합니다. 예시는 `examples/olist/profiles/profiles.yml`입니다.
 
+## 데이터셋을 여럿 쓰기
+
+데이터셋의 경계는 Unity Catalog의 카탈로그입니다. `카탈로그.스키마.테이블`에서 카탈로그가 데이터셋, 스키마가 단계(`bronze`·`silver`·`gold`·`ops`), 테이블이 모델입니다. `.env`에 데이터셋 폴더들의 위치를 적으면 화면 오른쪽 위 계정 메뉴의 **환경 설정**에서 데이터셋을 바꿀 수 있습니다.
+
+```bash
+DATAMATES_TENANTS_DIR=examples
+```
+
+그 아래에서 `datamates.yml`이 있는 폴더 하나가 데이터셋 하나입니다. 폴더는 dbt 프로젝트입니다.
+
+```yaml
+name: Olist 쇼핑몰        # 화면에 보이는 이름
+catalog: olist           # 카탈로그 이름. 없으면 폴더 이름
+raw_schema: bronze       # 원본이 들어가는 스키마
+semantic: definitions/olist/sales.ossie.yaml   # 지표 정의 파일. 없어도 됩니다
+```
+
+카탈로그 이름에 따라 나머지가 갈립니다.
+
+| 나뉘는 것 | 어떻게 |
+| --- | --- |
+| 테이블 | 카탈로그 |
+| 파이프라인·커넥터·자격증명·마트 지정 | Postgres의 `datamates_<카탈로그>` 데이터베이스. 없으면 기동할 때 만듭니다 |
+| 파이프라인 실행 | DAG의 명령이 카탈로그와 프로젝트를 정하고, 산출물은 `.datamates/runs/<카탈로그>/`에 쌓입니다 |
+| 데이터 이벤트 | Asset 주소에 카탈로그가 들어갑니다. 이름이 같은 모델이 다른 데이터셋을 깨우지 않습니다 |
+| 대시보드 | Superset 연결이 카탈로그마다 하나입니다. 지금 카탈로그의 연결을 쓰는 것만 보입니다 |
+| 지표 서버 | `DATAMATES_GRAPH_URL_<카탈로그 대문자>`. 접미사 없는 값은 처음 여는 데이터셋만 씁니다 |
+
+- 데이터셋을 더하려면 폴더를 하나 더 두고 서버를 다시 띄웁니다. 카탈로그는 미리 만들어 둡니다.
+- API는 `X-Catalog` 헤더로 데이터셋을 고릅니다. 없으면 `DATABRICKS_CATALOG`의 데이터셋이고, 모르는 이름이면 404입니다.
+- 폴더가 이 저장소 밖에 있으면 컨테이너의 Airflow가 읽지 못합니다. 저장소 안에 두거나 같은 경로로 걸어 주세요.
+- 데이터셋끼리의 접근 권한은 나누지 않습니다. 같은 토큰으로 모든 카탈로그에 붙습니다.
+
 ## dbt 초기화
 
 처음 연결한 dbt 프로젝트는 패키지와 기본 테이블을 준비합니다. 컨테이너의 Airflow는 프로젝트를 읽기 전용으로 걸기 때문에 `dbt deps`는 호스트에서 돌립니다.

@@ -20,11 +20,13 @@ open_connection(write=True) 로 쓰기 토큰 연결을 내주지만, 이 모듈
 
 from __future__ import annotations
 
+import contextvars
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Iterable
 
+from . import config
 from .config import DATABRICKS_ENV, TIMEZONE
 from .errors import ApiError
 
@@ -37,17 +39,20 @@ _POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="warehouse")
 
 def parallel(fn: Callable[[str], Any], items: Iterable[str]) -> list[Any]:
     """items 마다 fn 을 겹쳐 돌린다. 한 번에 0.3~0.5초인 왕복을 테이블 수만큼 줄 세우지 않는다."""
-    return list(_POOL.map(fn, items))
+    # 스레드는 지금 데이터셋을 물려받지 않으므로 맥락을 함께 넘긴다
+    jobs = [_POOL.submit(contextvars.copy_context().run, fn, x) for x in items]
+    return [j.result() for j in jobs]
 
 
 def settings() -> dict[str, str]:
     """접속 값. 빠진 것이 있으면 무엇이 빠졌는지 그대로 말한다."""
-    missing = [k for k in DATABRICKS_ENV if not os.environ.get(k)]
+    have = {**{k: os.environ.get(k, "") for k in DATABRICKS_ENV}, "DATABRICKS_CATALOG": config.CATALOG}
+    missing = [k for k in DATABRICKS_ENV if not have[k]]
     if missing:
         raise ApiError("UPSTREAM_UNAVAILABLE",
                        f"Databricks 접속 값이 없습니다: {', '.join(missing)}. "
                        ".env 에 채우고 서버를 다시 띄워 주세요.", status=503)
-    return {k: os.environ[k] for k in DATABRICKS_ENV}
+    return have
 
 
 def catalog() -> str:
@@ -86,15 +91,14 @@ def _conn() -> Any:
     동기 엔드포인트를 스레드풀에서 돌리고, 홈 화면은 조회 여섯 개를 동시에 부른다.
     요청마다 새로 붙으면 매번 수 초를 문다 — 스레드에 묶어 두면 첫 요청만 문다.
     """
-    con = getattr(_local, "con", None)
-    if con is None:
-        con = _local.con = open_connection()
-    return con
+    cons = _local.__dict__.setdefault("cons", {})      # 카탈로그마다 하나
+    if cons.get(config.CATALOG) is None:
+        cons[config.CATALOG] = open_connection()
+    return cons[config.CATALOG]
 
 
 def _drop() -> None:
-    con = getattr(_local, "con", None)
-    _local.con = None
+    con = _local.__dict__.get("cons", {}).pop(config.CATALOG, None)
     if con is not None:
         try:
             con.close()
@@ -159,7 +163,7 @@ def preview(phys: str, limit: int = 20) -> dict[str, Any]:
     except Exception as e:      # noqa: BLE001
         raise ApiError(
             "UPSTREAM_UNAVAILABLE",
-            f"{phys} 를 읽지 못했습니다. 아직 한 번도 생성되지 않았을 수 있습니다.",
+            f"{phys} 를 불러오지 못했습니다. 생성되지 않은 테이블일 수 있습니다.",
             {"error": str(e)[:400]}, status=503) from e
     return {**out, "totalRows": len(out["rows"]), "phys": phys, "engine": "databricks"}
 

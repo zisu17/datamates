@@ -31,15 +31,15 @@ from urllib.parse import quote
 
 import httpx
 
-from . import collineage, manifest, warehouse
+from . import collineage, config, manifest, warehouse
 from .config import TIMEZONE
 from .errors import ApiError
 
 # 파이프라인은 분 단위로 돈다. 홈이 그릴 때마다 묻지 않도록 짧게 캐시한다.
-_CACHE: dict[str, Any] = {"at": 0.0, "data": None}
+_CACHE = config.Scoped(at=0.0, data=None)
 _TTL = 300.0
 # 그래프 응답 자체의 캐시. 정의는 게시할 때만 바뀌므로 화면을 오가는 동안은 같다.
-_GRAPH: dict[str, Any] = {}
+_GRAPH = config.Scoped()
 _GRAPH_TTL = 60.0
 
 # t2s 실행 파일. 컨테이너는 이미지 안의 /opt/t2s-venv/bin/t2s 를 쓴다.
@@ -49,11 +49,15 @@ _BY = re.compile(r"^[A-Za-z_]\w*\.[A-Za-z_]\w*(__(day|week|month|quarter|year))?
 
 
 def configured() -> bool:
-    return bool(os.environ.get("DATAMATES_GRAPH_URL"))
+    return bool(config.tenant_env("DATAMATES_GRAPH_URL"))
 
 
 def _base() -> str:
-    return os.environ["DATAMATES_GRAPH_URL"].rstrip("/").removesuffix("/mcp")
+    return config.tenant_env("DATAMATES_GRAPH_URL").rstrip("/").removesuffix("/mcp")
+
+
+def _token() -> str:
+    return config.tenant_env("DATAMATES_GRAPH_TOKEN") or os.environ.get("DATAMATES_GRAPH_TOKEN", "")
 
 
 def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -63,7 +67,7 @@ def _post(path: str, body: dict[str, Any]) -> dict[str, Any]:
         return hit[1]
     try:
         resp = httpx.post(f"{_base()}{path}", json=body, timeout=15.0,
-                          headers={"Authorization": f"Bearer {os.environ.get('DATAMATES_GRAPH_TOKEN', '')}"})
+                          headers={"Authorization": f"Bearer {_token()}"})
     except httpx.HTTPError as e:
         raise ApiError("UPSTREAM_UNAVAILABLE", f"시맨틱 그래프 서버에 닿지 않습니다: {type(e).__name__}",
                        status=503) from e
@@ -204,31 +208,43 @@ def explore(refresh: bool = False) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- 지표 미리보기
 
-def preview(metric: str, by: str | None = None, definition: str | None = None) -> dict[str, Any]:
+def _database_env() -> tuple[str, dict[str, str]]:
+    """(읽기 전용 토큰, t2s 가 창고에 붙는 환경 변수)."""
+    s = warehouse.settings()
+    catalog = s["DATABRICKS_CATALOG"]
+    # 정의의 source 는 스키마 없는 이름(orders)이라, 그 테이블들이 사는 스키마를 접속의 기본 스키마로 준다.
+    schemas = sorted({c["schema"] for c in _definition_columns().get("columns") or [] if c.get("catalog") == catalog})
+    if len(schemas) != 1:
+        raise ApiError("INVALID_ARGUMENT", f"정의가 읽는 스키마가 하나가 아닙니다: {', '.join(schemas) or '없음'}")
+    token = os.environ.get("DATABRICKS_TOKEN_READONLY") or s["DATABRICKS_TOKEN"]
+    return token, {"DATABASE_URL": (f"databricks://token:{quote(token, safe='')}@{s['DATABRICKS_HOST']}"
+                                    f"?http_path={quote(s['DATABRICKS_HTTP_PATH'], safe='')}"
+                                    f"&catalog={quote(catalog, safe='')}&schema={quote(schemas[0], safe='')}"),
+                   "DB_SCHEMA": schemas[0], "MAX_ROWS": "200", "QUERY_TIMEOUT": "120"}
+
+
+def preview(metric: str, by: str | None = None, definition: str | None = None, run: bool = True,
+            draft: bool = False) -> dict[str, Any]:
     """지표 값 — `t2s compile <지표> [--by <필드>[__단위]] --run`. 쿼리는 읽기 전용 토큰으로 돈다.
 
-    definition 을 주면 그래프가 아니라 그 정의 파일(게시 전 초안 포함)로 계산한다."""
+    definition 을 주면 그래프가 아니라 그 정의 파일(게시 전 초안 포함)로 계산한다.
+    run=False 면 창고에 묻지 않고 SQL 만 만든다.
+    draft=True 면 승인 전 지표와 승인 전 연결을 함께 쓴다. 승인된 것만으로 되는 계산이 달라지지 않게 처음에는 켜지 않는다."""
     if not configured():
         raise ApiError("UPSTREAM_UNAVAILABLE", "시맨틱 그래프 서버(DATAMATES_GRAPH_URL)가 연결되지 않았습니다.",
                        status=503)
     if not _METRIC.match(metric or "") or (by and not _BY.match(by)):
         raise ApiError("INVALID_ARGUMENT", "지표는 «데이터셋.지표», 기준은 «데이터셋.필드[__month]» 모양이어야 합니다.")
-    s = warehouse.settings()
-    catalog = s["DATABRICKS_CATALOG"]
-    # 정의의 source 는 스키마 없는 이름(orders)이라, 그 표들이 사는 스키마를 접속의 기본 스키마로 준다.
-    schemas = sorted({c["schema"] for c in _definition_columns().get("columns") or [] if c.get("catalog") == catalog})
-    if len(schemas) != 1:
-        raise ApiError("INVALID_ARGUMENT", f"정의가 읽는 스키마가 하나가 아닙니다: {', '.join(schemas) or '없음'}")
-    token = os.environ.get("DATABRICKS_TOKEN_READONLY") or s["DATABRICKS_TOKEN"]
-    env = {**os.environ,
-           "DATABASE_URL": (f"databricks://token:{quote(token, safe='')}@{s['DATABRICKS_HOST']}"
-                            f"?http_path={quote(s['DATABRICKS_HTTP_PATH'], safe='')}"
-                            f"&catalog={quote(catalog, safe='')}&schema={quote(schemas[0], safe='')}"),
-           "DB_SCHEMA": schemas[0], "TEXT2SQL_MCP_URL": _base(),
-           "TEXT2SQL_MCP_TOKEN": os.environ.get("DATAMATES_GRAPH_TOKEN", ""),
-           "MAX_ROWS": "200", "QUERY_TIMEOUT": "120", "TZ": TIMEZONE}
-    args = [T2S_BIN, "compile", metric, *(["--by", by] if by else []), "--run",
-            *(["--definition", definition, "--allow-draft"] if definition else [])]
+    token = None
+    env = {**os.environ, "TEXT2SQL_MCP_URL": _base(), "TZ": TIMEZONE,
+           "TEXT2SQL_MCP_TOKEN": _token()}
+    if run:
+        token, db = _database_env()
+        env.update(db)
+    args = [T2S_BIN, "compile", metric, *(["--by", by] if by else []),
+            *(["--run"] if run else ["--dialect", "databricks"]),
+            *(["--definition", definition] if definition else []),
+            *(["--allow-draft"] if definition or draft else [])]
     started = time.time()
     try:
         out = subprocess.run(args, env=env, capture_output=True, text=True, timeout=180)
@@ -243,7 +259,12 @@ def preview(metric: str, by: str | None = None, definition: str | None = None) -
         data = {}
     err = data.get("error") or (None if out.returncode == 0 else {"message": (out.stderr or out.stdout)[-300:]})
     if err:
-        msg = str(err.get("message") if isinstance(err, dict) else err).replace(token, "***")
+        # t2s 는 승인 전 지표를 스스로 열어 주지만, 연결이 승인 전이면 못 연다. 승인이 이유일 때만 둘 다 켜고 다시 한다.
+        code = err.get("code") if isinstance(err, dict) else None
+        if code in ("metric_not_approved", "relationship_not_approved") and not (definition or draft):
+            return preview(metric, by, None, run, draft=True)
+        msg = str(err.get("message") if isinstance(err, dict) else err)
+        msg = msg.replace(token, "***") if token else msg
         raise ApiError("INVALID_ARGUMENT", f"지표를 계산하지 못했습니다: {msg}")
     result = data.get("result") or {}
     return {"metric": metric, "by": by, "sql": data.get("sql"), "columns": result.get("columns") or [],
@@ -297,6 +318,20 @@ if __name__ == "__main__":
     assert _upstream("s.b.c", {"s.b.c": ["s.a.c"], "s.a.c": ["r.a.c"]}) == ["s.a.c", "r.a.c"]
     with patch.dict(os.environ, {"DATAMATES_GRAPH_URL": ""}):
         assert drift(refresh=True) == {"configured": False, "missing": []}
+    # 미리보기: 승인이 이유로 막힌 것만 초안을 켜고 한 번 더 한다. 다른 오류는 그대로 알린다.
+    for code, calls in (("metric_not_approved", 2), ("relationship_not_approved", 2), ("unknown_metric", 1)):
+        ran: list[list[str]] = []
+
+        def fake(args: list[str], **_: Any) -> Any:
+            ran.append(args)
+            out = {"sql": "select 1"} if "--allow-draft" in args else {"error": {"code": code, "message": "막힘"}}
+            return subprocess.CompletedProcess(args, 0, json.dumps(out), "")
+        with patch.dict(os.environ, {"DATAMATES_GRAPH_URL": "http://graph"}), patch.object(subprocess, "run", side_effect=fake):
+            try:
+                assert preview("d.m", run=False)["sql"] == "select 1" and calls == 2, code
+            except ApiError:
+                assert calls == 1, code
+        assert len(ran) == calls, (code, ran)
     for bad in ("x; rm -rf /", "a.b.c", ""):
         assert not _METRIC.match(bad)
     assert _BY.match("orders.order_purchase_timestamp__month") and not _BY.match("orders.x; drop")

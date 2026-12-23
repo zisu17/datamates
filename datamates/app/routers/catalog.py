@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .. import airflow_client as af
-from .. import daggen, dbtproj, manifest, state, store, warehouse
+from .. import config, daggen, dbtproj, manifest, state, store, warehouse
 from ..errors import ApiError
 
 router = APIRouter(tags=["catalog"])
@@ -71,7 +71,7 @@ def catalog(q: str | None = Query(None, description="이름·경로·설명 부�
 # 적재량 캐시. 테이블 하나를 세는 데 창고 왕복으로 0.3초 안팎이지만, 카탈로그 전체를 세면
 # 테이블 수만큼 곱해진다. 홈 화면이 그릴 때마다 세면 그만큼 화면이 늦게 뜬다.
 # 적재는 분 단위로 도는 일이라 1분 캐시로도 화면이 뒤처지지 않는다.
-_VOLUME: dict[str, Any] = {"at": 0.0, "data": None}
+_VOLUME = config.Scoped(at=0.0, data=None)
 _VOLUME_TTL = 60.0
 
 # **/catalog/{model_id} 보다 먼저 등록해야 한다.** 뒤에 두면 "volume" 이

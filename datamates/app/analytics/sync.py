@@ -24,7 +24,7 @@ import os
 from typing import Any
 from urllib.parse import quote
 
-from .. import manifest, store, warehouse
+from .. import config, manifest, store, warehouse
 from ..errors import ApiError
 from . import client
 
@@ -32,7 +32,13 @@ logger = logging.getLogger(__name__)
 
 # DuckDB 시절의 연결("Data Mates 웨어하우스")과 이름을 달리한다. 예전 연결과 그 위의
 # 차트를 건드리지 않아야 예전 구성으로 되돌아갔을 때 그대로 열린다.
-DATABASE_NAME = "Data Mates 웨어하우스 (Databricks)"
+_LEGACY_NAME = "Data Mates 웨어하우스 (Databricks)"
+
+
+def _database_name() -> str:
+    """연결 이름. 연결 주소에 카탈로그가 들어 있어 데이터셋마다 하나씩 둔다 — 하나를 나눠 쓰면
+    뒤에 맞춘 쪽의 카탈로그로 앞쪽 차트까지 바뀐다."""
+    return _LEGACY_NAME if config.tenant().single else f"Data Mates · {config.CATALOG}"
 
 
 def _sup_schema(phys: str) -> tuple[str, str]:
@@ -62,22 +68,33 @@ def _database_id() -> int:
     주소를 매번 다시 쓰는 이유는 토큰이 만료되기 때문이다(새 계정 기본 14일).
     .env 의 토큰만 바꾸고 서버를 다시 띄우면 Superset 도 새 토큰을 쓴다.
     """
-    import json as _json
     body = {
-        "database_name": DATABASE_NAME,
+        "database_name": _database_name(),
         "sqlalchemy_uri": _sqlalchemy_uri(),
         "expose_in_sqllab": True,
         "allow_dml": False,        # 조회 전용 — 쓰기는 dbt 와 수집의 일이다
         "cache_timeout": 60,
     }
-    q = _json.dumps({"filters": [
-        {"col": "database_name", "opr": "eq", "value": DATABASE_NAME}]})
-    out = client.api("GET", f"/api/v1/database/?q={q}")
-    if out and out.get("count"):
-        db_id = out["result"][0]["id"]
+    db_id = database_id()
+    if db_id is not None:
         client.api("PUT", f"/api/v1/database/{db_id}", json=body)
         return db_id
     return client.api("POST", "/api/v1/database/", json=body)["id"]
+
+
+def database_id() -> int | None:
+    """이 데이터셋의 Superset 연결. 없으면 None.
+
+    데이터셋을 나누기 전에 만든 연결은 이름에 카탈로그가 없다. 기본 데이터셋이 이어받아
+    그 위의 차트를 그대로 쓴다(_database_id 가 이름을 새것으로 바꾼다)."""
+    import json as _json
+    names = [_database_name(), *([_LEGACY_NAME] if config.is_default() else [])]
+    for name in names:
+        q = _json.dumps({"filters": [{"col": "database_name", "opr": "eq", "value": name}]})
+        out = client.api("GET", f"/api/v1/database/?q={q}")
+        if out and out.get("count"):
+            return out["result"][0]["id"]
+    return None
 
 
 def _find_dataset(db_id: int, schema: str, table: str) -> int | None:

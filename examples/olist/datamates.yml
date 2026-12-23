@@ -1,0 +1,5 @@
+# Data Mates 데이터셋. 이 파일이 있는 폴더가 데이터셋 하나이고, 경계는 카탈로그다(datamates/app/config.py).
+name: Olist 쇼핑몰
+catalog: olist
+raw_schema: bronze
+semantic: definitions/olist/sales.ossie.yaml

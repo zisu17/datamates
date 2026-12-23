@@ -30,8 +30,8 @@ def el() -> str:
     phys = manifest.relation("model.elementary.dbt_invocations")
     if not phys:
         raise ApiError("UPSTREAM_UNAVAILABLE",
-                       "dbt 프로젝트에 Elementary 패키지가 없어 실행 이력을 읽을 수 없습니다. "
-                       "packages.yml 에 elementary 를 넣고 dbt deps 를 돌려 주세요.", status=503)
+                       "dbt 프로젝트에 Elementary 패키지가 없어 실행 이력을 조회할 수 없습니다. "
+                       "packages.yml 에 elementary 를 추가하고 dbt deps 를 실행해 주세요.", status=503)
     return warehouse.qualified(phys).rsplit(".", 1)[0]
 
 

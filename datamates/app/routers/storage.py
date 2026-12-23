@@ -20,12 +20,12 @@ from typing import Any
 
 from fastapi import APIRouter, Query
 
-from .. import manifest, warehouse
+from .. import config, manifest, warehouse
 
 router = APIRouter(tags=["storage"])
 
 # 홈이 그릴 때마다 재지 않도록 짧게 캐시한다. 적재·빌드는 분 단위라 5분이면 화면이 뒤처지지 않는다.
-_CACHE: dict[str, Any] = {"at": 0.0, "data": None}
+_CACHE = config.Scoped(at=0.0, data=None)
 _TTL = 300.0
 
 

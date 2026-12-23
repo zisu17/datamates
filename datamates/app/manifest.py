@@ -14,10 +14,11 @@ import json
 import threading
 from typing import Any
 
-from .config import CATALOG_PATH, DBT_PROJECT_NAME, MANIFEST_PATH
+from . import config
+from .errors import ApiError
 
 _lock = threading.Lock()
-_cache: dict[str, Any] = {"mtime": None, "data": None, "index": None}
+_cache = config.Scoped(mtime=None, data=None, index=None)
 
 # Data Mates 은 분류를 두 가지로만 쓴다. dbt 의 seed/source 는 «외부에서 들어오는 것»
 # 이라는 점에서 같으므로 SOURCE 로 묶고, model 만 DATA MODEL 이다.
@@ -25,14 +26,14 @@ SOURCE_TYPES = {"seed", "source"}
 
 
 def _load_raw() -> dict[str, Any]:
-    if not MANIFEST_PATH.exists():
-        raise FileNotFoundError(
-            f"{MANIFEST_PATH} 가 없습니다. 프로젝트 루트에서 `dbt parse` 를 한 번 돌려 주세요.")
-    mtime = MANIFEST_PATH.stat().st_mtime
+    if not config.MANIFEST_PATH.exists():
+        raise ApiError("UPSTREAM_UNAVAILABLE", f"{config.CATALOG} 데이터셋을 읽지 못했습니다. "
+                       f"{config.DBT_DIR} 에서 `dbt parse` 로 원인을 확인해 주세요.", status=503)
+    mtime = config.MANIFEST_PATH.stat().st_mtime
     with _lock:
         if _cache["mtime"] == mtime and _cache["data"] is not None:
             return _cache["data"]
-        data = json.loads(MANIFEST_PATH.read_text())
+        data = json.loads(config.MANIFEST_PATH.read_text())
         _cache.update(mtime=mtime, data=data, index=None)
         return data
 
@@ -46,7 +47,7 @@ def relation(unique_id: str) -> str | None:
     """
     try:
         node = _load_raw()["nodes"].get(unique_id)
-    except FileNotFoundError:
+    except ApiError:
         return None
     if not node or not node.get("schema"):
         return None
@@ -66,10 +67,10 @@ def _catalog_types() -> dict[str, dict[str, str]]:
     catalog.json 은 `dbt docs generate` 가 웨어하우스에서 읽어온 실제 스키마다.
     없으면 타입을 비워두고 진행한다 — 있으면 좋고 없어도 되는 정보다.
     """
-    if not CATALOG_PATH.exists():
+    if not config.CATALOG_PATH.exists():
         return {}
     try:
-        cat = json.loads(CATALOG_PATH.read_text())
+        cat = json.loads(config.CATALOG_PATH.read_text())
     except (json.JSONDecodeError, OSError):
         return {}
     out: dict[str, dict[str, str]] = {}
@@ -129,12 +130,12 @@ def _build_index() -> dict[str, Any]:
         rtype = node.get("resource_type")
         if rtype not in ("model", "seed"):
             continue
-        if node.get("package_name") != DBT_PROJECT_NAME:
+        if node.get("package_name") != config.DBT_PROJECT_NAME:
             continue
         add(uid, node, rtype)
 
     for uid, node in raw.get("sources", {}).items():
-        if node.get("package_name") != DBT_PROJECT_NAME:
+        if node.get("package_name") != config.DBT_PROJECT_NAME:
             continue
         add(uid, node, "source")
 
@@ -153,7 +154,7 @@ def _build_index() -> dict[str, Any]:
     for uid, node, enabled in test_nodes:
         if node.get("resource_type") != "test":
             continue
-        if node.get("package_name") != DBT_PROJECT_NAME:
+        if node.get("package_name") != config.DBT_PROJECT_NAME:
             continue
         meta = node.get("test_metadata") or {}
         cfg = node.get("config") or {}

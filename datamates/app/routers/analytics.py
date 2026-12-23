@@ -199,17 +199,13 @@ def assets() -> dict[str, Any]:
     by_ds, _ = _model_index()
     times = _load_times()
 
-    dash_raw = client.dashboards()
-    chart_raw = client.charts()
+    dashes, chart_raw = client.mine(client.dashboards(), client.charts())
+    dash_raw = [d for d, _ in dashes]
     fav_d = client.favorites("dashboard", [d["id"] for d in dash_raw])
     fav_c = client.favorites("chart", [c["id"] for c in chart_raw])
 
     dashboards_out = []
-    for d in dash_raw:
-        try:
-            ds = client.dashboard_datasets(d["id"])
-        except Exception:      # noqa: BLE001 — 목록이 통째로 죽는 것보다 낫다
-            ds = []
+    for d, ds in dashes:
         models = _dataset_models(ds, by_ds, times=times)
         stale = [m["name"] for m in models if m.get("stale")]
         dashboards_out.append({
@@ -521,6 +517,7 @@ def build_save(body: dict[str, Any]) -> dict[str, Any]:
     title = (body.get("newDashboardTitle") or "").strip()
     if title:
         dash_id = client.create_dashboard(title)
+        client.note_dashboard(dash_id)
 
     chart_id = client.create_chart(
         name, ds_id, params, [int(dash_id)] if dash_id else None,

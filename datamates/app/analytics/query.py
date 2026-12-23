@@ -34,7 +34,7 @@ from ..errors import ApiError
 # 지원 시각화. 늘리지 않는다 — 흐름을 이해시키는 것이 목적이고,
 # 옵션이 늘면 그 흐름이 보이지 않는다.
 VIZ = {
-    "table": {"label": "표",     "superset": "table",
+    "table": {"label": "테이블", "superset": "table",
               "dims": (0, 8), "metrics": (0, 8)},
     "bar":   {"label": "막대",   "superset": "echarts_timeseries_bar",
               "dims": (1, 2), "metrics": (1, 4)},
@@ -79,7 +79,7 @@ def dataset_id(model_id: str) -> int:
     if not row:
         raise ApiError(
             "INVALID_ARGUMENT",
-            "이 데이터 모델은 아직 분석에서 쓸 수 없습니다. "
+            "분석 엔진에 동기화되지 않은 데이터 모델입니다. "
             "데이터 분석 화면의 「데이터 모델 동기화」를 먼저 실행해 주세요.",
             {"modelId": model_id})
     return int(row["datasetId"])
@@ -195,7 +195,7 @@ def validate(spec: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     lo, hi = rule["dims"]
     if not (lo <= len(dims) <= hi):
         what = {"bar": "막대", "line": "선", "pie": "원", "kpi": "숫자",
-                "table": "표"}[viz]
+                "table": "테이블"}[viz]
         raise ApiError("INVALID_ARGUMENT",
                        f"{what} 차트의 차원은 {lo}~{hi}개여야 합니다. "
                        f"현재 {len(dims)}개입니다.")

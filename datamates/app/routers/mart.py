@@ -76,7 +76,7 @@ def _mark_blocked(e: dict[str, Any], downstream: list[str], is_mart: bool) -> st
         return "SOURCE 는 DATA MART 로 지정할 수 없습니다. 데이터 모델을 거쳐야 합니다."
     if downstream:
         names = ", ".join(downstream)
-        return (f"{e['name']} 은(는) {names} 의 입력으로 쓰이고 있어 최종 모델이 아닙니다. "
+        return (f"{e['name']} 은(는) {names} 의 입력으로 사용되고 있어 최종 모델이 아닙니다. "
                 "DATA MART 는 항상 최종 모델이어야 합니다.")
     return ""
 

@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import json
 import time
+from urllib.parse import urlsplit, urlunsplit
 from contextlib import contextmanager
 from typing import Any, Iterator
 
 import psycopg
 from psycopg.rows import dict_row
 
-from .config import DATABASE_URL
+from . import config
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS folders (
@@ -217,7 +218,7 @@ def _connect() -> psycopg.Connection:
     # SQLite 때 걸던 PRAGMA 두 개는 없앴다. journal_mode=WAL 은 「읽기가 쓰기를 막지
     # 않게」 하는 설정인데 Postgres 는 MVCC 라 기본이 그렇고, foreign_keys=ON 도
     # Postgres 에서는 항상 켜져 있다.
-    return psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=10)
+    return psycopg.connect(config.DATABASE_URL, row_factory=dict_row, connect_timeout=10)
 
 
 @contextmanager
@@ -250,7 +251,18 @@ _MIGRATIONS: list[tuple[str, str, str]] = [
 ]
 
 
+def _create_database() -> None:
+    """데이터셋의 메타스토어 데이터베이스가 없으면 만든다. 이름은 config 가 확인한 카탈로그 이름이다."""
+    url = urlsplit(config.DATABASE_URL)
+    with psycopg.connect(urlunsplit(url._replace(path="/postgres")), autocommit=True, connect_timeout=10) as conn:
+        name = url.path.lstrip("/")
+        if not conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone():
+            conn.execute(f'CREATE DATABASE "{name}"')
+
+
 def init() -> None:
+    if not config.tenant().single:
+        _create_database()
     with db() as conn:
         # psycopg 는 파라미터 없는 execute 에 여러 문장을 한 번에 넘길 수 있다
         # (sqlite3 의 executescript 자리).

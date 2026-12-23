@@ -276,8 +276,8 @@ async def relay(request: Request, path: str) -> Response:
     if request.method in WRITE_METHODS and any(path.startswith(p) for p in READ_ONLY):
         raise ApiError(
             "PERMISSION_DENIED",
-            "데이터 연결과 데이터셋은 분석 화면에서 만들 수 없습니다. "
-            "데이터 모델을 추가하면 플랫폼이 자동으로 만듭니다.",
+            "데이터 연결과 데이터셋은 분석 화면에서 생성할 수 없습니다. "
+            "데이터 모델을 추가하면 자동으로 생성됩니다.",
             {"path": path, "method": request.method},
             status=403)
 

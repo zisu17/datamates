@@ -10,12 +10,12 @@ import time
 from typing import Any
 
 from . import airflow_client as af
-from . import daggen, graph, manifest, store
+from . import config, daggen, graph, manifest, store
 
 # 파이프라인 실행 결과는 Airflow + dbt 산출물을 함께 읽어야 해서 비싸다.
 # 화면 하나 그리는 동안 여러 라우터가 같은 값을 물으므로 짧게 캐시한다.
 _TTL = 3.0
-_cache: dict[str, Any] = {"at": 0.0, "data": None}
+_cache = config.Scoped(at=0.0, data=None)
 
 # dbt 테스트 이름 → 화면의 검사 유형(설계서 8.1 rule-types)
 QTYPES = {
@@ -293,7 +293,7 @@ def _plain(status: str, failures: Any, t: dict[str, Any], e: dict[str, Any]) -> 
     if status == "ok":
         return f"{e['name']} 의 {col} 은(는) 검사를 통과했습니다."
     if status == "unknown":
-        return "아직 검사하지 않았습니다. 파이프라인을 한 번 실행하면 결과가 채워집니다."
+        return "검사 이력이 없습니다. 파이프라인 실행 후 표시됩니다."
     n = int(failures) if isinstance(failures, (int, float)) else 0
     label = "주의" if status == "warn" else "실패"
     return f"{e['name']} 의 {col} 에서 {label} {n}건이 확인되었습니다."

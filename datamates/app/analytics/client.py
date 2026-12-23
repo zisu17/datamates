@@ -19,6 +19,7 @@ from typing import Any
 
 import httpx
 
+from .. import store
 from ..config import (SUPERSET_BASE_URL, SUPERSET_PREFIX, SUPERSET_USER,
                       superset_password)
 from ..errors import ApiError
@@ -267,6 +268,34 @@ def datasets() -> list[dict[str, Any]]:
          f"columns:{_rison_columns(['id', 'table_name', 'schema', 'database.id'])})")
     out = api("GET", f"/api/v1/dataset/?q={q}")
     return out.get("result", []) if out else []
+
+
+def mine(dashboards_: list[dict[str, Any]], charts_: list[dict[str, Any]]) -> tuple[
+        list[tuple[dict[str, Any], list[dict[str, Any]]]], list[dict[str, Any]]]:
+    """지금 데이터셋의 것만 남긴다 → ([(대시보드, 데이터셋들)], 차트들).
+
+    Superset 에는 모든 데이터셋의 대시보드가 함께 있다. 카탈로그마다 연결이 다르므로 «이 카탈로그의
+    연결을 쓰는가» 로 가른다. 차트가 하나도 없는 대시보드는 연결을 알 수 없어, 만든 데이터셋을
+    메타스토어에 적어 둔 것(note_dashboard)만 보여 준다."""
+    from .sync import database_id
+    db = database_id()
+    ids = {int(d["id"]) for d in datasets() if int((d.get("database") or {}).get("id") or 0) == db}
+    noted = set(store.pref_get("dashboards", "").split(","))
+    keep = []
+    for d in dashboards_:
+        try:
+            ds = dashboard_datasets(d["id"])
+        except Exception:      # noqa: BLE001 — 하나를 못 읽어도 목록은 떠야 한다
+            ds = []
+        if any(int(x.get("id") or 0) in ids for x in ds) or (not ds and str(d["id"]) in noted):
+            keep.append((d, ds))
+    return keep, [c for c in charts_ if int(c.get("datasource_id") or 0) in ids]
+
+
+def note_dashboard(dash_id: int) -> None:
+    """이 데이터셋에서 만든 대시보드로 적어 둔다."""
+    old = [x for x in store.pref_get("dashboards", "").split(",") if x]
+    store.pref_set("dashboards", ",".join([*old, str(dash_id)]))
 
 
 def dashboard_datasets(dash_id: int) -> list[dict[str, Any]]:

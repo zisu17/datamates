@@ -16,6 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from . import config
 from .config import CONTAINER_API_BASE, DAGS_DIR, DAG_PREFIX
 from .daggen import POOL, FREQ_CRON, model_asset_uri
 
@@ -73,7 +74,7 @@ def ingest(**_):
     """
     total = calls = 0
     for round_no in range(1, {max_rounds} + 1):
-        r = requests.post({url!r}, timeout={timeout})
+        r = requests.post({url!r}, headers={headers!r}, timeout={timeout})
         body = r.text[:2000]
         if r.status_code >= 400:
             raise RuntimeError("적재 실패 (HTTP %s): %s" % (r.status_code, body))
@@ -131,7 +132,7 @@ def render(job: dict[str, Any]) -> str:
     jid = job["id"]
     return TEMPLATE.format(
         name=job.get("name") or jid,
-        target_full=f"raw.{job['target']}",
+        target_full=f"{config.CATALOG}.{config.RAW_SCHEMA}.{job['target']}",
         mode_label=MODE_LABEL.get(job.get("mode") or "append", job.get("mode") or ""),
         dag_id=dag_id_of(jid),
         description=(job.get("name") or jid),
@@ -140,6 +141,7 @@ def render(job: dict[str, Any]) -> str:
         job_id=jid,
         task_id=task_id_of(job["target"]),
         url=f"{CONTAINER_API_BASE}/ingest/jobs/{jid}/execute",
+        headers={} if config.tenant().single else {"X-Catalog": config.CATALOG},
         timeout=REQUEST_TIMEOUT,
         max_rounds=MAX_ROUNDS,
         pool=POOL,
