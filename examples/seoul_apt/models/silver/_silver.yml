@@ -1,0 +1,21 @@
+version: 2
+models:
+  - name: stg_apt_trade
+    description: 아파트 매매 실거래. 거래 1건이 1행이고, 다시 받아 겹친 거래와 해제 반영 전 기록은 한 건으로 접었다.
+    columns:
+      - {name: trade_key, description: 거래를 구분하는 키, data_tests: [unique, not_null]}
+      - name: sigungu_code
+        description: 자치구 코드
+        data_tests: [not_null, {relationships: {to: ref('dim_region'), field: sigungu_code}}]
+      - {name: deal_date, description: 계약일, data_tests: [not_null]}
+      - {name: deal_amount_manwon, description: 거래금액(만원), data_tests: [not_null]}
+      - {name: is_cancelled, description: 계약이 해제됐는지, data_tests: [not_null]}
+  - name: stg_apt_rent
+    description: 아파트 전월세 실거래. 계약 1건이 1행이고, 모든 값이 같은 행만 한 건으로 접었다.
+    columns:
+      - {name: rent_key, description: 계약을 구분하는 키, data_tests: [unique, not_null]}
+      - name: sigungu_code
+        description: 자치구 코드
+        data_tests: [not_null, {relationships: {to: ref('dim_region'), field: sigungu_code}}]
+      - {name: deal_date, description: 계약일, data_tests: [not_null]}
+      - {name: deposit_manwon, description: 보증금(만원), data_tests: [not_null]}

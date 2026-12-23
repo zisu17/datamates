@@ -1,0 +1,59 @@
+version: 2
+sources:
+  - name: raw
+    description: 데이터 수집이 적재한 원천 테이블. 이 파일은 자동 생성됩니다.
+    schema: bronze
+    tables:
+      - name: apt_rent
+        description: 아파트 전월세 실거래 — 데이터 수집이 적재하는 원천 테이블입니다.
+        columns:
+          - name: aptNm
+          - name: aptSeq
+          - name: buildYear
+          - name: contractTerm
+          - name: contractType
+          - name: dealDay
+          - name: dealMonth
+          - name: dealYear
+          - name: deposit
+          - name: excluUseAr
+          - name: floor
+          - name: jibun
+          - name: monthlyRent
+          - name: preDeposit
+          - name: preMonthlyRent
+          - name: roadnm
+          - name: roadnmbcd
+          - name: roadnmbonbun
+          - name: roadnmbubun
+          - name: roadnmcd
+          - name: roadnmseq
+          - name: roadnmsggcd
+          - name: sggCd
+          - name: umdNm
+          - name: useRRRight
+          - name: _ingested_at
+      - name: apt_trade
+        description: 아파트 매매 실거래 — 데이터 수집이 적재하는 원천 테이블입니다.
+        columns:
+          - name: aptDong
+          - name: aptNm
+          - name: buildYear
+          - name: buyerGbn
+          - name: cdealDay
+          - name: cdealType
+          - name: dealAmount
+          - name: dealDay
+          - name: dealMonth
+          - name: dealYear
+          - name: dealingGbn
+          - name: estateAgentSggNm
+          - name: excluUseAr
+          - name: floor
+          - name: jibun
+          - name: landLeaseholdGbn
+          - name: rgstDate
+          - name: sggCd
+          - name: slerGbn
+          - name: umdNm
+          - name: _ingested_at
