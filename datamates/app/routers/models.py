@@ -93,7 +93,7 @@ def _validate_or_400(sql: str, self_id: str | None = None) -> dict[str, Any]:
         names = ", ".join(bad)
         raise ApiError(
             "MART_AS_INPUT",
-            f"{names} 은(는) DATA MART 라 다른 모델의 입력으로 쓸 수 없습니다. "
+            f"{names} 은(는) DATA MART 라 다른 모델의 입력으로 사용할 수 없습니다. "
             "DATA MART 는 항상 최종 모델입니다. "
             "이어서 가공하려면 그 마트의 입력 모델을 참조하거나, "
             "먼저 DATA MART 지정을 해제해 주세요.",

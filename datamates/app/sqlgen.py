@@ -25,7 +25,7 @@ def generate(cfg: dict[str, Any], columns_of) -> str:
     """cfg 로 SQL 을 만든다. columns_of(model_id) 는 [(name, label, type, req), ...] 를 준다."""
     base = cfg.get("base")
     if not base:
-        return "-- 기준 데이터를 먼저 고르세요."
+        return "-- 기준 데이터를 먼저 선택하세요."
 
     joins: list[str] = [j for j in (cfg.get("joins") or []) if j]
     clean = set(cfg.get("clean") or [])

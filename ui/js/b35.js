@@ -39,7 +39,7 @@ function pipeDock(pp) {
     b2.onclick = () => { S.mView = 'def'; S.mTab = 'SQL'; go('modeling', n.id); };
     act.appendChild(b2);
     if (d.isMart) {
-      const b3 = actBtn('btn', 'chart', '이 마트를 쓰는 분석');
+      const b3 = actBtn('btn', 'chart', '사용 중인 분석');
       b3.onclick = () => go('analytics'); act.appendChild(b3);
     }
   }
@@ -76,28 +76,27 @@ function pipeDock(pp) {
     b.appendChild(el(`<div class="col g14 pd-side">
       <div class="col g6"><span class="sect-t">입력 ${ins.length}개</span>
         <div class="col g6">${ins.length ? ins.map(stat).join('')
-          : '<span class="t12 fnt">이 카드는 흐름의 시작점입니다.</span>'}</div></div>
+          : '<span class="t12 fnt">시작 단계입니다.</span>'}</div></div>
       <div class="col g6"><span class="sect-t">다음 단계</span>
         <div class="col g6">${dn.length ? dn.map(stat).join('')
           : d.isMart
             ? '<span class="t12 fnt">DATA MART 입니다 — 데이터 분석에서 사용합니다.</span>'
-            : '<span class="t12 fnt">이어지는 모델이 없습니다. 최종 결과라면 데이터 모델에서 DATA MART 로 지정하세요.</span>'}</div></div></div>`));
+            : '<span class="t12 fnt">하위 모델이 없습니다. 최종 모델은 DATA MART 로 지정할 수 있습니다.</span>'}</div></div></div>`));
     /* 실행 SQL — 오른쪽 칸에 펼쳐 둔다.
        접었다 펴는 링크를 두면 «이 모델이 무엇을 하는가» 를 볼 때마다 한 번 더 눌러야 했고,
        링크 글자가 통계(문장·CTE 수)까지 달고 있어 제목인지 버튼인지도 흐렸다.
        길이는 칸 안에서 감당한다 — .code 가 스스로 스크롤한다(가로·세로 모두). */
     const sqlWrap = el(`<div class="col g6 pd-sql"></div>`);
     sqlWrap.appendChild(el(`<span class="sect-t">실행 SQL</span>`));
-    if (!d.sql) sqlWrap.appendChild(el(`<span class="t12 fnt">SOURCE 는 SQL 없이 그대로 들어옵니다.</span>`));
+    if (!d.sql) sqlWrap.appendChild(el(`<span class="t12 fnt">SOURCE 는 SQL 정의가 없습니다.</span>`));
     else {
       sqlWrap.appendChild(el(`<div class="code pd-sqlbox">${esc(d.sql)}</div>`));
-      sqlWrap.appendChild(el(`<span class="t11 fnt">내용을 바꾸려면 데이터 모델에서 수정하세요.</span>`));
     }
     b.appendChild(sqlWrap);
   } else if (S.pipeTab === '로그') {
 
-    const wait = rn.st === 'wait' ? '아직 실행하지 않았습니다.'
-      : rn.st === 'skip' ? '앞 단계가 실패해 실행하지 않았습니다. (SKIP)'
+    const wait = rn.st === 'wait' ? '실행하지 않았습니다.'
+      : rn.st === 'skip' ? '선행 단계 실패로 건너뜀 (SKIP)'
       : '로그를 불러오는 중…';
     b.appendChild(el(`<div class="code" style="max-height:100%">${esc(wait)}</div>`));
     b.appendChild(el('<span class="t11 fnt" id="pdLogCap"></span>'));
@@ -244,7 +243,7 @@ function pipeCfg(pp, r) {
       <div class="pcfg-f"><span class="pcfg-fl">품질 규칙 미통과</span>
         <select class="inp" id="pcS" ${can ? '' : 'disabled'}>
           <option value="stop" ${c.onFail === 'stop' ? 'selected' : ''}>이후 단계 중단</option>
-          <option value="go" ${c.onFail === 'go' ? 'selected' : ''}>기록만 남기고 계속</option></select>
+          <option value="go" ${c.onFail === 'go' ? 'selected' : ''}>기록 후 계속</option></select>
         <span class="pcfg-fh"></span></div>
     </div></section>`));
 
@@ -254,11 +253,11 @@ function pipeCfg(pp, r) {
     <div class="pcfg-b">
       <label class="pcfg-f pcfg-chk"><span class="pcfg-fl">실행 실패</span>
         <span class="row g6"><input type="checkbox" class="chk" id="pcN" ${c.notify ? 'checked' : ''} ${can ? '' : 'disabled'}>
-          <span>실패하면 알립니다</span></span>
+          <span>실패 시 알림</span></span>
         <span class="pcfg-fh"></span></label>
     </div></section>`));
 
-  if (!can) inn.appendChild(el(`<p class="pcfg-note">설정을 바꾸려면 파이프라인 편집이 가능해야 합니다.</p>`));
+  if (!can) inn.appendChild(el(`<p class="pcfg-note">설정을 변경하려면 파이프라인 편집이 가능해야 합니다.</p>`));
   return w;
 }
 
@@ -329,7 +328,7 @@ function rerunConfirm(pp, n) {
       ${list('후속 작업', tasks)}
       ${list('후속 파이프라인', pipes)}
       ${!tasks.length && !pipes.length
-        ? `<div class="t12 fnt" style="margin-top:12px">이 모델 뒤에 이어지는 작업이 없습니다.</div>`
+        ? `<div class="t12 fnt" style="margin-top:12px">후속 작업이 없습니다.</div>`
         : ''}
     </div>
     <div class="modal-f"><button class="btn sp" data-close>취소</button>

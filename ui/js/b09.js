@@ -28,7 +28,7 @@ function dockInitH() { return Math.min(420, Math.round(window.innerHeight * 0.52
 function canvasInitZoom() {
   const byW = window.innerWidth / 1440;
   const byH = window.innerHeight / 900;
-  const z = 0.8 * Math.min(byW, byH);
+  const z = Math.min(byW, byH);
   return Math.max(0.65, Math.min(1, Math.round(z * 20) / 20));   // 0.05 단위
 }
 S.dockH = dockInitH();
@@ -98,7 +98,6 @@ openEdgeCfg = function (key) {
   const a = byId(e.from), b = byId(e.to);
   if (!e.cfg) e.cfg = edgeDefaults();
   const h = `<div class="modal-h"><span class="modal-t">연결 설정</span>
-      <span class="t12 fnt">데이터 모델 사이의 입력 관계</span>
       <button class="iconbtn sp" data-close>${ic('x')}</button></div>
     <div class="modal-b"><div class="frm">
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
@@ -115,7 +114,7 @@ openEdgeCfg = function (key) {
         <div class="row g6" style="flex-wrap:wrap">${EROLES.map(r => `<button class="chip ${edgeRole(e) === r ? 'on' : ''}" data-er="${esc(r)}">${esc(r)}</button>`).join('')}</div>
 </div>
       <div class="fr"><span class="fr-l">설명 <span class="fr-h">(선택)</span></span>
-        <input class="inp" id="erD" placeholder="예) 연령대를 채우기 위해 붙입니다." value="${esc(e.cfg.desc || '')}"></div>
+        <input class="inp" id="erD" placeholder="예) 연령대 보강" value="${esc(e.cfg.desc || '')}"></div>
     </div></div>
     <div class="modal-f"><button class="btn sm dngr" id="erDel">${ic14('x')}연결 삭제</button>
       <button class="btn sm sp" id="erTf">${ic14('set')}변환 설정 열기</button>
@@ -187,7 +186,7 @@ function openTransform(id) {
       <span class="tfsec-t">${ic14('flow', 'fnt')}조인</span>
       ${joins.length ? `<div class="row g6">
         <select class="inp" id="tfJT" style="width:150px">${['left join', 'inner join', 'full outer join'].map(x => `<option ${w.joinType === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
-        <input class="inp mono f1" id="tfJO" placeholder="양쪽에 공통으로 있는 컬럼 이름" value="${esc(w.joinOn || guessKey(byId(w.base) || {}, byId(joins[0].from) || {}))}"></div>
+        <input class="inp mono f1" id="tfJO" placeholder="공통 컬럼명" value="${esc(w.joinOn || guessKey(byId(w.base) || {}, byId(joins[0].from) || {}))}"></div>
         <span class="t11 fnt">${joins.map(e => esc(byId(e.from).name)).join(' · ')} 와(과) 연결합니다.</span>`
       : '<span class="t12 fnt">조인할 입력이 없습니다. 입력을 하나 더 연결하면 설정할 수 있습니다.</span>'}</div>`);
     L.appendChild(sec2);
@@ -206,7 +205,7 @@ function openTransform(id) {
     const sec5 = el(`<div class="tfsec"><span class="tfsec-t">${ic14('chart', 'fnt')}그룹 · 집계</span>
       <select class="inp" id="tfAgg">
         <option value="">집계 안 함</option>
-        ${[['count', '건수 세기'], ['sum', '합계'], ['avg', '평균']].map(([v, x]) => `<option value="${v}" ${w.aggFn === v ? 'selected' : ''}>${x}</option>`).join('')}</select>
+        ${[['count', '건수'], ['sum', '합계'], ['avg', '평균']].map(([v, x]) => `<option value="${v}" ${w.aggFn === v ? 'selected' : ''}>${x}</option>`).join('')}</select>
       <div class="pick" style="max-height:96px;display:${w.aggFn ? 'flex' : 'none'}" id="tfGB">
         ${colsOf().map(c => `<button class="pk ${w.groupBy.includes(c[0]) ? 'on' : ''}" data-g="${esc(c[0])}">${esc(c[1])}</button>`).join('')}</div></div>`);
     Rr.appendChild(sec5);
@@ -221,7 +220,7 @@ function openTransform(id) {
         </div></div></div>`);
     Rr.appendChild(sec6);
 
-    const sec7 = el(`<div class="tfsec"><span class="tfsec-t">${ic14('code', 'fnt')}만들어질 SQL
+    const sec7 = el(`<div class="tfsec"><span class="tfsec-t">${ic14('code', 'fnt')}생성 SQL
         <label class="chkrow sp" style="font-size:var(--fs-cap)"><input type="checkbox" class="chk" id="tfUse" ${w.useSql ? 'checked' : ''}> 직접 작성</label></span>
       <div class="code" id="tfSql" style="max-height:170px;display:${w.useSql ? 'none' : 'block'}">${hlSQL(preview())}</div>
       <textarea class="inp mono" id="tfSqlE" rows="8" spellcheck="false" style="display:${w.useSql ? 'block' : 'none'};font-size:var(--fs-sm)">${esc(w.sql || preview())}</textarea></div>`);

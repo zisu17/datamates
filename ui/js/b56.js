@@ -7,27 +7,46 @@
 
 
   const STAGE = {
-    ingest:    { label: 'INGEST',    color: 'var(--accents-green)',  icon: 'tbl',  word: '수집' },
-    transform: { label: 'TRANSFORM', color: 'var(--accents-indigo)', icon: 'cube', word: '가공' },
+    ingest:    { label: 'INGEST',    word: '수집' },
+    transform: { label: 'TRANSFORM', word: '가공' },
   };
   const stageOf = (n) => (n.kind === 'ingest' ? STAGE.ingest : STAGE.transform);
-  /* 예약이 꺼져 아직 돈 적 없는 항목 — 단계 색을 쓰면 «곧 돌 것» 처럼 읽힌다 */
+  /* 예약이 꺼져 아직 돈 적 없는 항목 — 상태 색을 쓰면 «곧 돌 것» 처럼 읽힌다 */
   const OFF = 'var(--w-border-strong)';
 
   const TONE = {
-    ok:   { label: '성공',    fg: 'var(--w-success)', bg: 'rgba(52,199,89,.12)' },
-    err:  { label: '실패',    fg: 'var(--w-danger)',  bg: 'rgba(255,56,60,.10)' },
-    run:  { label: '실행 중', fg: 'var(--w-info)',    bg: 'rgba(0,192,232,.12)' },
-    wait: { label: '대기',    fg: 'var(--w-text-2)',  bg: 'var(--w-hover)' },
+    ok:   { label: '성공',    fg: 'var(--w-success)', bg: 'var(--w-success-soft)', dot: 'var(--w-success-dot)' },
+    err:  { label: '실패',    fg: 'var(--w-danger)',  bg: 'var(--w-danger-soft)',  dot: 'var(--w-danger-dot)' },
+    run:  { label: '실행 중', fg: 'var(--w-info)',    bg: 'var(--w-info-soft)',    dot: 'var(--w-info-dot)' },
+    wait: { label: '대기',    fg: 'var(--w-text-2)',  bg: 'var(--w-hover)',        dot: 'var(--w-text-3)' },
   };
   const tone = (st) => TONE[st] || TONE.wait;
-  const plDot = (st, off) => `<span class="pl-dot" style="background:${off && st === 'wait' ? OFF : tone(st).fg}"></span>`;
+  const plDot = (st, off) => `<span class="pl-dot" style="background:${off && st === 'wait' ? OFF : tone(st).dot}"></span>`;
   const plBadge = (st) => {
     const t = tone(st);
     return `<span class="wc-badge" style="background:${t.bg};color:${t.fg}">`
       + `<span class="wc-badge__dot"></span>${t.label}</span>`;
   };
-  const plSq = (color) => `<span class="pl-sq" style="background:${color}"></span>`;
+
+  /* 고른 것의 앞(up) 또는 뒤(down)에 이어진 모두. 한 단계만 보면 «이것이 결국 무엇을
+     멈추게 하나» 가 보이지 않으므로 간선을 끝까지 따라간다. */
+  function plReach(edges, sel, dir) {
+    const out = new Set(), q = sel ? [sel] : [];
+    while (q.length) {
+      const cur = q.shift();
+      edges.forEach(e => {
+        const [a, b] = dir === 'up' ? [e.to, e.from] : [e.from, e.to];
+        if (a === cur && b !== sel && !out.has(b)) { out.add(b); q.push(b); }
+      });
+    }
+    return out;
+  }
+  /* 한 상자로 들어오는 선이 한 점에 겹치지 않게 세로로 조금씩 벌린다 */
+  function plInY(edges, e, yOf, h) {
+    const ins = edges.filter(x => x.to === e.to).sort((a, b) => yOf(a.from) - yOf(b.from));
+    return (ins.indexOf(e) - (ins.length - 1) / 2) * Math.min(5, (h - 16) / ins.length);
+  }
+  const plRel = (t) => (t ? `<span class="pl-rel">${t}</span>` : '');
 
   /* 최근 실행 — 수집과 가공이 필드 이름을 달리 준다(/pipelines/flow).
        수집 : state · start · end · seconds
@@ -47,18 +66,16 @@
     return { at: end || start, sec: r.seconds != null ? r.seconds : plSpan(start, end) };
   }
 
-  /* 카드 오른쪽에 붙는 «지금 어떤가» 한 조각.
-     시각 표기는 앱 공통 규칙(fmtDT · KST · 초까지)을 따른다 — 원본은 «오전 9:41» 이지만
-     그 표기는 b00 이 금지한다(보는 사람의 시간대와 기준이 갈린다). */
+  /* 상자 오른쪽에 붙는 «지금 어떤가» 한 조각. 오늘이면 시각만, 아니면 날짜까지 적는다.
+     초까지 있는 전체 시각은 상자의 title 과 아래 상세가 보여준다. */
   function plWhen(n, st) {
     if (st === 'run') return { text: '실행 중', tone: 'var(--w-info)' };
     const l = plLast(n);
     if (n.paused && !l) return { text: '예약 꺼짐', tone: 'var(--w-text-3)' };
     if (!l || !l.at) return { text: '실행 이력 없음', tone: 'var(--w-text-3)' };
-    const when = shortTime(l.at);
-    const took = l.sec != null ? ' · ' + durLabel(l.sec) : '';
-    if (st === 'err') return { text: '실패 · ' + when, tone: 'var(--w-danger)' };
-    return { text: when + took, tone: 'var(--w-text-3)' };
+    const at = fmtDT(l.at), when = at.slice(0, 10) === fmtDT(new Date()).slice(0, 10) ? at.slice(11, 16) : at.slice(5, 16);
+    if (st === 'err') return { text: when + ' · 실패', tone: 'var(--w-danger)' };
+    return { text: when + (l.sec != null ? ' · ' + durLabel(l.sec) : ''), tone: 'var(--w-text-3)' };
   }
 
   /* 카드 가운데 줄 — 이 항목이 만드는 것. 수집은 적재할 테이블, 가공은 모델 수. */
@@ -74,7 +91,6 @@
     return nx ? `${base} · ${nx}` : base;
   }
 
-  /* 저장 위치 칩. 누르면 그 데이터를 데이터 모델에서 연다 — 원본의 ↗ 가 그 뜻이다. */
   function plChip(text, goId) {
     const c = el(`<button class="pl-chip" type="button" title="${esc(text)}">`
       + `<span class="mono trunc">${esc(text)}</span>${ic14('ext', 'fnt')}</button>`);
@@ -92,8 +108,6 @@
     return b;
   }
 
-  /* 접힌 탭 줄 — 원본의 «실행 정보 / 알림 N / 연결» 처럼 밑줄로 현재를 표시한다.
-     items = [{key, label, badge, badgeTone}] */
   function plTabs(items, cur, pick) {
     const row = el('<div class="pl-tabs"></div>');
     items.forEach(it => {
@@ -172,7 +186,6 @@
     return p;
   }
 
-  /* 속성 표 — 원본의 왼쪽 2열 표. rows = [[라벨, 값HTML]] */
   function plKv(rows, o) {
     const t = el('<div class="pl-kv"></div>');
     if (o && o.title) {
@@ -192,8 +205,6 @@
      높이는 소요 시간, 색은 결과다. 왼쪽이 과거 — 실행 목록은 최신이 먼저 오므로
      뒤집어 그린다. 실행이 없는 자리는 채우지 않는다(0 으로 채우면 전부 실패로 읽힌다). */
   const BAR_H = 44, BAR_MIN = 10;
-  const barColor = (st) => ({ ok: 'rgba(52,199,89,.8)', err: 'rgba(255,56,60,.75)',
-                              run: 'rgba(0,192,232,.8)' }[st] || 'var(--w-hover)');
 
   function plBars(runs) {
     /* 빈 상태는 막대 칸을 만들지 않는다 — .pl-bars 안의 span 은 막대로 취급돼
@@ -205,7 +216,7 @@
       const h = r.sec ? Math.max(BAR_MIN, Math.round(r.sec / max * BAR_H)) : BAR_MIN;
       box.appendChild(el(`<span title="${esc(r.id)}\n${esc(tone(r.st).label)}`
         + `${r.start ? '\n' + esc(shortTime(r.start)) : ''}${r.sec != null ? '\n' + esc(durLabel(r.sec)) : ''}"`
-        + ` style="height:${h}px;background:${barColor(r.st)}"></span>`));
+        + ` style="height:${h}px;background:${r.st === 'wait' ? OFF : tone(r.st).dot}"></span>`));
     });
     return box;
   }
@@ -251,10 +262,9 @@
 
   function plSideRow(item, kind) {
     const st = kind === 'ingest' ? runState(item.lastRun) : item.status;
-    const on = item.id === S.openPipe || item.id === S.plSel;
+    const on = item.id === (S.openPipe && S.openPipe !== 'deps' ? S.openPipe : S.plSel);
     const sub = kind === 'ingest' ? (item.phys || '') : `모델 ${taskCount(item)}개`;
     const row = el(`<div class="pl-r ${on ? 'on' : ''}" title="${esc(item.name)}\n${esc(sub)}">
-      <span class="pl-r-i">${ic14(STAGE[kind].icon, 'fnt')}</span>
       <span class="pl-r-n trunc">${esc(item.name)}</span>
       ${plDot(st, item.paused)}</div>`);
 
@@ -266,18 +276,45 @@
     return row;
   }
 
+  /* 폭 조절 — b03 의 wireGrips 는 #gripL 하나와 데이터맵 캔버스에 묶여 있어 따로 둔다 */
+  function plWireGrip(aside) {
+    const g = $('.grip.l', aside);
+    if (!g) return;
+    g.onmousedown = (ev) => {
+      ev.preventDefault();
+      g.classList.add('on');
+      const prev = aside.style.transition;
+      aside.style.transition = 'none';          // 끄는 동안 폭이 뒤따라오면 손과 어긋난다
+      const move = (e) => {
+        const r = aside.getBoundingClientRect();
+        S.leftW = Math.max(176, Math.min(360, e.clientX - r.left));
+        aside.style.width = S.leftW + 'px';
+      };
+      const up = () => {
+        g.classList.remove('on');
+        aside.style.transition = prev;
+        document.removeEventListener('mousemove', move);
+        document.removeEventListener('mouseup', up);
+        render();
+      };
+      document.addEventListener('mousemove', move);
+      document.addEventListener('mouseup', up);
+    };
+  }
+
   pipeSidebar = function () {
     const open = S.pipeSideOpen;
-    const aside = el(`<aside class="mod-l pl-side ${open ? '' : 'closed'}" style="${open ? `width:${S.leftW}px` : ''}">
-      <div class="mod-l-head"><span class="b6 t13">파이프라인</span>
-        <button class="iconbtn sp" id="plTgl" title="${open ? '목록 접기' : '목록 펼치기'}">
-          ${ic14(open ? 'chevl' : 'menu')}</button></div>
+    const aside = el(`<aside class="mod-l pl-side ${open ? '' : 'closed'}" style="${open ? `width:${S.leftW}px` : ''}" aria-label="파이프라인 목록">
+      ${R().canPipeEdit ? `<button class="svc-act" id="plNew" title="데이터맵에서 실행할 모델을 선택해 파이프라인을 생성합니다.">${ic('plus')}<span>파이프라인 생성</span></button>` : ''}
       <div class="mod-l-body f1 col" style="min-height:0">
-        <div class="pl-srch"><div class="srch">${ic14('search')}
-          <input class="inp" id="plQ" placeholder="이름으로 검색" value="${esc(S.plQ)}"></div></div>
-        <div class="f1 col" style="overflow:auto;padding:2px 8px 12px" id="plList"></div>
+        <div class="pl-srch"><div class="srch">${ic('search')}
+          <input class="inp" id="plQ" aria-label="파이프라인 검색" placeholder="이름으로 검색" value="${esc(S.plQ)}"></div></div>
+        <div class="f1 col" style="overflow:auto;padding:2px 12px 12px" id="plList"></div>
       </div>${open ? '<div class="grip l" title="폭 조절"></div>' : ''}</aside>`);
-    $('#plTgl', aside).onclick = () => { S.pipeSideOpen = !S.pipeSideOpen; render(); };
+    aside.appendChild(foldBtn('pipeSideOpen'));
+    const nw = $('#plNew', aside);
+    /* 실행할 모델은 데이터맵에서만 고른다 — 여기서는 그 자리로 데려간다 */
+    if (nw) nw.onclick = () => { go('modeling'); toast('데이터맵에서 실행할 모델을 선택한 뒤 「파이프라인 생성」을 클릭해 주세요.'); };
     if (!open) return aside;
 
     const host = $('#plList', aside);
@@ -289,7 +326,7 @@
       const s = STAGE[kind];
       const opened = S.plOpen[kind] !== false;
       const head = el(`<div class="pl-g ${opened ? '' : 'off'}">
-        ${ic14('chevd', 'fnt')}${plSq(s.color)}
+        ${ic14('chevd', 'fnt')}
         <span class="pl-g-l f1">${s.label}</span>
         <span class="pl-g-n">${items.length}</span></div>`);
       head.onclick = () => { S.plOpen[kind] = !opened; render(); };
@@ -314,7 +351,7 @@
     };
     /* 폭 조절 — 품질 화면과 같은 그립을 쓴다(S.leftW 공유). 카탈로그·품질에서 접거나
        넓힌 것이 여기서도 그대로여야 메뉴를 오갈 때 왼쪽 경계가 튀지 않는다. */
-    if (typeof qWireGrip === 'function') qWireGrip(aside);
+    plWireGrip(aside);
     return aside;
   };
 
@@ -354,13 +391,9 @@
   S.plEdit = !!S.plEdit;
   S.plDockTab = S.plDockTab || 'info';   /* info | alert | link */
 
-  /* 상자 크기. 원본은 270 · 290 인데 그 폭은 «오전 9:41» 같은 짧은 시각을 전제한다.
-     이 앱의 시각 표기는 초까지 있는 절대 시각이라(b00 의 공통 규칙) 한 줄에
-     저장 위치와 함께 넣으면 테이블 이름이 잘린다 — 이름은 식별자라 잘리면 안 된다.
-     그래서 폭만 306 으로 넓히고 간격을 줄여 전체 너비는 원본과 같게 둔다.
-     NH 는 실제로 그려지는 높이(68)와 같아야 한다 — 연결선이 이 값으로 상자의
-     세로 가운데를 잡으므로 어긋나면 선이 카드 위쪽에 붙는다. */
-  const NW_I = 306, NW_T = 306, NH = 68, GAPX = 150, STEP = 104, TOP = 76;
+  /* 상자 크기. 높이는 실제로 그려지는 높이와 같아야 한다 — 연결선이 이 값으로 세로 가운데를 잡는다.
+     수집은 한 줄(40), 가공은 모델 수까지 두 줄(56)이다. */
+  const X0 = 40, NW_I = 252, NW_T = 272, NH_I = 40, NH_T = 56, GAPX = 160, STEP_I = 48, STEP_T = 72, TOP = 48;
 
   /* 배치 — 수집 한 열, 가공은 파이프라인 사이 실행 의존성의 깊이만큼 열.
      가공 카드의 세로 위치는 «선행들의 평균» 이다. 그래야 연결선이 짧고, 어느
@@ -385,20 +418,22 @@
     tr.forEach(n => dep(n.id, new Set()));
 
     const pos = {};
-    ing.forEach((n, i) => { pos[n.id] = { x: 20, y: TOP + i * STEP, w: NW_I }; });
+    ing.forEach((n, i) => { pos[n.id] = { x: X0, y: TOP + i * STEP_I, w: NW_I, h: NH_I }; });
 
+    /* 가공의 첫 열 — 수집이 없으면 맨 왼쪽에서 시작한다 */
+    const xT = ing.length ? X0 + NW_I + GAPX : X0;
     const cols = {};
     tr.forEach(n => (cols[depth[n.id]] = cols[depth[n.id]] || []).push(n));
     Object.keys(cols).map(Number).sort((a, b) => a - b).forEach(c => {
-      const x = 20 + NW_I + GAPX + c * (NW_T + GAPX);
+      const x = xT + c * (NW_T + GAPX);
       const want = cols[c].map(n => {
-        const ys = upOf[n.id].map(u => pos[u] && pos[u].y).filter(v => v != null);
-        return { n, y: ys.length ? ys.reduce((a, b) => a + b, 0) / ys.length : TOP };
+        const ys = upOf[n.id].filter(u => pos[u]).map(u => pos[u].y + pos[u].h / 2);
+        return { n, y: ys.length ? ys.reduce((a, b) => a + b, 0) / ys.length - NH_T / 2 : TOP };
       }).sort((a, b) => a.y - b.y);
       let prev = -Infinity;
       want.forEach(({ n, y }) => {
-        const yy = Math.max(TOP, Math.round(Math.max(y, prev + STEP)));
-        pos[n.id] = { x, y: yy, w: NW_T };
+        const yy = Math.max(TOP, Math.round(Math.max(y, prev + STEP_T)));
+        pos[n.id] = { x, y: yy, w: NW_T, h: NH_T };
         prev = yy;
       });
     });
@@ -406,16 +441,20 @@
     const maxCol = Object.keys(cols).length ? Math.max(...Object.keys(cols).map(Number)) : 0;
     /* 마지막 열의 오른쪽 끝 + 여백. 열 간격을 한 번 더 더하면 오른쪽에 빈 칸이
        한 칸 생겨 «화면에 맞추기» 가 실제보다 작게 줄인다. */
-    const w = Math.max(820, 20 + NW_I + GAPX + maxCol * (NW_T + GAPX) + NW_T + 20);
-    const h = Math.max(420, ...d.nodes.map(n => pos[n.id].y + NH + 40));
-    return { ing, tr, pos, w, h, maxCol, upOf };
+    const w = Math.max(820, xT + maxCol * (NW_T + GAPX) + NW_T + X0);
+    const h = Math.max(240, ...d.nodes.map(n => pos[n.id].y + pos[n.id].h + 60));
+    return { ing, tr, pos, w, h, xT };
   }
 
 
-  const E_UP = 'rgba(52,199,89,.8)', E_DOWN = 'rgb(255,141,40)', E_OFF = 'var(--w-border)';
-  const edgeColor = (e, sel) => (sel && e.from === sel ? E_DOWN : sel && e.to === sel ? E_UP : E_OFF);
+  /* 고른 것에 이어진 선만 진하다 */
+  const E_ON = 'var(--node-sel)', E_OFF = 'var(--edge)';
 
-  pdagView = function () {
+  /* 범례 — 앞은 상자에 붙는 꼬리표의 뜻, 뒤는 점의 뜻 */
+  const plLegend = (rels) => el(`<div class="pl-leg">${rels.map(([t, d]) => `<span>${plRel(t)}${d}</span>`).join('')}<i></i>
+    <span>${plDot('ok')}성공</span><span>${plDot('run')}실행 중</span><span>${plDot('err')}실패</span></div>`);
+
+  window.pdagView = function () {
     const box = el('<div class="f1 col pl-flow" style="min-height:0;position:relative"></div>');
     if (!PF.data) {
       if (!PF.loading && !PF.err) pdagLoad();
@@ -428,16 +467,12 @@
     const L = plLayout(d);
     const edit = S.plEdit && R().canPipeEdit;
 
-    /* 고른 카드 정리. 고른 것은 S.plSel 에 둔다 — wirePdagZoom 이 «빈 곳을 누르면
-       선택 해제» 로 S.pdagSel 을 지우는데, 이 화면은 아래 상세가 늘 무언가를
-       보여주므로 해제라는 상태가 없다. 지워지면 보던 것으로 되돌린다.
-       (S.pdagSel 은 그 함수와의 계약이라 함께 맞춰 둔다.) */
+    /* 고른 카드 — 아래 상세가 늘 무언가를 보여주므로 «아무것도 안 고름» 은 없다 */
     if (!d.nodes.some(n => n.id === S.plSel)) S.plSel = null;
     if (!S.plSel) {
       const bad = d.nodes.find(n => n.status === 'err');
       S.plSel = (bad || d.nodes[0] || {}).id || null;
     }
-    S.pdagSel = S.plSel;
     const sel = S.plSel;
     const selNode = d.nodes.find(n => n.id === sel) || null;
 
@@ -445,50 +480,45 @@
     const fails = d.nodes.filter(n => n.status === 'err').length;
     const runs = d.nodes.filter(n => n.status === 'run').length;
     const bar = el(`<div class="mod-bar pl-bar">
-      <span class="pl-sum">
-        <span class="t12 fnt">전체</span>
-        <span class="b6 num">${d.nodes.length}</span>
-        <span class="num ${fails ? 'is-err' : 'fnt'}">실패 ${fails}</span>
-        <span class="num ${runs ? 'is-run' : 'fnt'}">실행 중 ${runs}</span>
-        <span class="t12 fnt">·</span>
-        <span class="t12 fnt">기준 ${esc(PF.__at || nowLabel())}</span></span>
-      <div class="row g6" style="flex:none">
-        ${R().canPipeEdit ? `<button type="button" class="wc-btn wc-btn--sm wc-btn--${edit ? 'primary' : 'secondary'}" id="plEdit"
-          title="켜면 카드의 연결점을 끌어 «선행 완료 후» 를 잇고, 연결 라벨을 눌러 끊을 수 있습니다.">
+      <span class="pl-sum"><span>전체 <b>${d.nodes.length}</b></span>
+        <span class="${fails ? 'is-err' : ''}">${fails ? plDot('err') : ''}실패 ${fails}</span>
+        <span class="${runs ? 'is-run' : ''}">${runs ? plDot('run') : ''}실행 중 ${runs}</span>
+        <span>기준 ${esc(PF.__at || nowLabel())}</span></span>
+      <div class="row g8" style="flex:none">
+        ${R().canPipeEdit ? `<button type="button" class="wc-btn wc-btn--md wc-btn--${edit ? 'primary' : 'secondary'}" id="plEdit" aria-pressed="${edit}"
+          title="연결점 드래그: 선행 연결 · 연결 라벨 클릭: 해제">
           ${ic14('link')}<span>연결 편집</span></button>` : ''}
-        ${R().canPipeEdit ? `<button type="button" class="wc-btn wc-btn--sm wc-btn--secondary" id="plRunAll">
+        ${R().canPipeEdit ? `<button type="button" class="wc-btn wc-btn--md wc-btn--secondary" id="plRunAll">
           ${ic14('play')}<span>전체 실행</span></button>` : ''}
       </div></div>`);
     box.appendChild(bar);
+    if (edit) box.appendChild(el(`<div class="note info" style="margin:8px 16px">${ic14('info')}<span>연결점 드래그: 선행 연결 · 연결 라벨 클릭: 해제</span></div>`));
 
     /* ── 캔버스 ── */
-    const z0 = S.pdagZoom || 1;
-    const wrap = el(`<div class="erd-wrap f1" id="pdagWrap">
-      <div id="pdagSizer" style="position:relative;width:${Math.round(L.w * z0)}px;height:${Math.round(L.h * z0)}px">
-      <div id="pdagC" style="position:relative;width:${L.w}px;height:${L.h}px;transform:scale(${z0});transform-origin:0 0">
+    const wrap = el(`<div class="erd-wrap f1" id="pdagWrap"><div><div id="pdagC">
         <svg style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible"></svg>
       </div></div></div>`);
     const c = $('#pdagC', wrap), svg = $('svg', wrap);
 
     /* 열 머리말 */
-    const laneHead = (x, s, n) => el(`<div class="pl-lane" style="left:${x}px">
-      ${plSq(s.color)}<span class="pl-lane-l">${s.label}</span><span class="pl-lane-n">${n}</span></div>`);
-    if (L.ing.length) c.appendChild(laneHead(20, STAGE.ingest, L.ing.length));
-    if (L.tr.length) c.appendChild(laneHead(20 + NW_I + GAPX, STAGE.transform, L.tr.length));
+    const laneHead = (x, s, n) => el(`<div class="pl-lane" style="left:${x}px">${s.label} ${n}</div>`);
+    if (L.ing.length) c.appendChild(laneHead(X0, STAGE.ingest, L.ing.length));
+    if (L.tr.length) c.appendChild(laneHead(L.xT, STAGE.transform, L.tr.length));
 
     /* 연결선. 편집 모드에서만 라벨(= 끊는 자리)을 단다. */
-    svg.innerHTML = d.edges.map(e => {
+    const ups = plReach(d.edges, sel, 'up'), downs = plReach(d.edges, sel, 'down');
+    const near = (id) => id === sel || ups.has(id) || downs.has(id);
+    const es = d.edges.filter(e => L.pos[e.from] && L.pos[e.to]);
+    svg.innerHTML = es.map(e => {
       const a = L.pos[e.from], b = L.pos[e.to];
-      if (!a || !b) return '';
-      const x0 = a.x + a.w, y0 = a.y + NH / 2, x1 = b.x, y1 = b.y + NH / 2;
+      const x0 = a.x + a.w, y0 = a.y + a.h / 2, x1 = b.x, y1 = b.y + b.h / 2 + plInY(es, e, id => L.pos[id].y, b.h);
       const dx = Math.max(40, (x1 - x0) / 2);
       const src = d.nodes.find(n => n.id === e.from) || {};
       const dst = d.nodes.find(n => n.id === e.to) || {};
       const dim = src.paused || dst.paused;
-      const col = edgeColor(e, sel);
-      const hot = col !== E_OFF;
+      const col = near(e.from) && near(e.to) ? E_ON : E_OFF;
       const path = `<path d="M ${x0} ${y0} C ${x0 + dx} ${y0}, ${x1 - dx} ${y1}, ${x1} ${y1}"
-        fill="none" style="stroke:${col}" stroke-width="${hot ? 2.2 : 1.8}"
+        fill="none" style="stroke:${col}" stroke-width="1.4"
         ${dim ? 'stroke-dasharray="5 5"' : ''}></path>`;
       if (!edit) return path;
       const asset = e.cond === 'asset';
@@ -501,30 +531,26 @@
           <text text-anchor="middle" dominant-baseline="central" font-size="10"
             style="fill:var(--w-text-2)">${asset ? '적재 완료 시' : '성공 시'}</text>
           <title>${asset
-            ? '수집이 이 원천을 채우면 실행됩니다. 모델이 참조해 생긴 연결이라 여기서 끊을 수 없습니다.'
-            : '누르면 연결을 해제합니다'}</title></g>`;
+            ? '원천 수집 완료 시 실행됩니다. 모델 참조로 생성된 연결은 해제할 수 없습니다.'
+            : '클릭하여 연결 해제'}</title></g>`;
     }).join('');
 
     /* 카드 */
     d.nodes.forEach(n => {
       const p = L.pos[n.id];
       if (!p) return;
-      const s = stageOf(n), st = n.status || 'wait';
+      const st = n.status || 'wait';
       const off = !!n.paused && st === 'wait';
-      const w = plWhen(n, st);
+      const w = plWhen(n, st), l = plLast(n);
 
-      const card = el(`<div class="pl-n pf-n ${n.id === sel ? 'sel' : ''} ${off ? 'off' : ''} ${st === 'err' ? 'bad' : ''}"
-          data-pf="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px;width:${p.w}px"
-          title="${esc(n.name)}\n${esc(plWhat(n))}\n${esc(plTrigger(n))}">
-        <div class="pl-n-band" style="background:${off ? OFF : st === 'err' ? 'var(--w-danger)' : s.color}"></div>
-        <div class="pl-n-b">
-          <div class="pl-n-t"><span class="f1 trunc">${esc(n.name)}</span>${plDot(st, n.paused)}</div>
-          <div class="pl-n-m">
-            <span class="mono trunc">${esc(plWhat(n))}</span>
-            <span class="pl-n-w" style="color:${w.tone}">${esc(w.text)}</span></div>
-        </div>
-        <span class="pl-port i"></span>
-        ${edit ? `<span class="pl-port o" data-pconn="${esc(n.id)}" title="끌어서 후행 파이프라인에 연결"></span>` : ''}
+      const card = el(`<div class="pl-n pf-n ${n.id === sel ? 'sel' : ''} ${off ? 'off' : ''}"
+          data-pf="${esc(n.id)}" style="left:${p.x}px;top:${p.y}px;width:${p.w}px;height:${p.h}px"
+          title="${esc(n.name)}\n${esc(plWhat(n))}\n${esc(plTrigger(n))}${l && l.at ? '\n최근 실행 ' + esc(shortTime(l.at)) : ''}">
+        ${plDot(st, n.paused)}
+        <span class="pl-n-t"><b><span class="trunc">${esc(n.name)}</span>${plRel(ups.has(n.id) ? '선행' : downs.has(n.id) ? '후속' : '')}</b>
+          ${n.kind === 'ingest' ? '' : `<span class="trunc">${esc(plWhat(n))}</span>`}</span>
+        <span class="pl-n-w" style="color:${w.tone}">${esc(w.text)}</span>
+        ${edit ? `<span class="pl-port i"></span><span class="pl-port o" data-pconn="${esc(n.id)}" title="드래그하여 후속 파이프라인에 연결"></span>` : ''}
       </div>`);
       card.onclick = () => { S.plSel = n.id; S.plDockTab = 'info'; render(); };
       card.ondblclick = () => openPipeTab(n.id);
@@ -537,36 +563,13 @@
       c.appendChild(card);
     });
 
-    wrap.addEventListener('scroll', () => { S.__pfScroll = { l: wrap.scrollLeft, t: wrap.scrollTop }; },
-                          { passive: true });
-
     /* 범례·배율은 캔버스 위에 떠 있어야 한다 — 아래 상세가 붙으므로 흐름 전체가
        아닌 캔버스 칸(.pl-stage)을 좌표계로 잡는다. */
     const stage = el('<div class="pl-stage"></div>');
     stage.appendChild(wrap);
-    stage.appendChild(el(`<div class="pl-leg">
-      <span>${plSq(STAGE.ingest.color)}수집</span>
-      <span>${plSq(STAGE.transform.color)}가공</span>
-      <i></i>
-      <span><em style="background:${E_UP}"></em>선행</span>
-      <span><em style="background:${E_DOWN}"></em>후속</span>
-      <i></i>
-      <span>${plDot('ok')}성공</span>
-      <span>${plDot('run')}실행 중</span>
-      <span>${plDot('err')}실패</span></div>`));
-    stage.appendChild(el(`<div class="zoomlbl">
-      <button class="lnk" id="pdagFit" title="전체가 보이도록 배율을 맞춥니다.">화면에 맞추기</button>
-      <span style="margin:0 6px;color:var(--line)">|</span>
-      <button class="lnk" id="pdagZ1" title="배율을 100% 로 되돌립니다.">배율 ${Math.round(z0 * 100)}%</button></div>`));
+    stage.appendChild(plLegend([['선행', '선행 작업'], ['후속', '후속 작업']]));
     box.appendChild(stage);
-    $('#pdagZ1', stage).onclick = () => { S.pdagZoom = 1; render(); };
-    $('#pdagFit', stage).onclick = () => {
-      const z = Math.max(0.3, Math.min(1, (wrap.clientWidth - 48) / L.w, (wrap.clientHeight - 48) / L.h));
-      S.pdagZoom = Math.round(z * 100) / 100;
-      S.__pfScroll = { l: 0, t: 0 };
-      render();
-    };
-    wirePdagZoom(wrap, L.w, L.h);
+    wireCanvas({ host: stage, wrap, w: L.w, h: L.h, zoom: 'pdagZoom', pos: '__pfScroll' });
 
     /* ── 하단 상세 ── */
     if (selNode) box.appendChild(plFlowDock(selNode, d));
@@ -589,7 +592,7 @@
     const pipes = PIPES.filter(pp => !pp.paused);
     const jobs = ING.filter(j => j.kind === 'api' && !j.paused);
     if (!pipes.length && !jobs.length) {
-      toast('실행할 수 있는 항목이 없습니다. 예약이 모두 꺼져 있습니다.', 'warn');
+      toast('실행 가능한 항목이 없습니다. 모든 예약이 꺼져 있습니다.', 'warn');
       return;
     }
     const list = [...jobs.map(j => j.name), ...pipes.map(p => p.name)];
@@ -598,7 +601,7 @@
       ok: '전체 실행',
       body: `아래 ${list.length}개를 지금 실행합니다.<br>`
         + `<b>${esc(list.slice(0, 8).join(', '))}${list.length > 8 ? ` 외 ${list.length - 8}개` : ''}</b><br>`
-        + '예약이 꺼진 항목은 실행하지 않습니다. 가공은 선행 수집이 끝나는 대로 이어서 돕니다.',
+        + '예약이 꺼진 항목은 실행하지 않습니다. 가공은 선행 수집 완료 후 실행됩니다.',
     });
     if (!ok) return;
     let done = 0;
@@ -636,7 +639,7 @@
           title: '파이프라인 연결 해제', tone: 'warn', ok: '연결 해제',
           body: `${esc(from.name)} → ${esc(pp.name)} 트리거 연결을 해제합니다.<br>`
             + `해제하면 ${esc(pp.name)} 은(는) <b>${nx === 'schedule' ? esc(pp.freq) + ' 예약' : '수동'}</b> 실행으로 돌아갑니다.<br>`
-            + '모델 사이의 데이터 의존성은 바뀌지 않습니다.',
+            + '모델 사이의 데이터 의존성은 변경되지 않습니다.',
         });
         if (!ok) return;
         setTrigger(to, { trigger_type: nx, clear_upstream: true },
@@ -653,9 +656,9 @@
         const x0 = (p0.left - r0.left + 4) / zz, y0 = (p0.top - r0.top + 4) / zz;
         const tmp = document.createElementNS('http://www.w3.org/2000/svg', 'path');
         tmp.setAttribute('fill', 'none');
-        tmp.setAttribute('stroke-width', '2.2');
+        tmp.setAttribute('stroke-width', '1.6');
         tmp.setAttribute('stroke-dasharray', '5 4');
-        tmp.style.stroke = E_DOWN;
+        tmp.style.stroke = E_ON;
         svg.appendChild(tmp);
         const mv = (e2) => {
           const x1 = (e2.clientX - r0.left) / zz, y1 = (e2.clientY - r0.top) / zz;
@@ -675,9 +678,9 @@
           if (!node || node.dataset.pf === from) return;
           const to = node.dataset.pf;
           const pp = PIPES.find(x => x.id === to);
-          if (!pp) { toast('수집 작업은 다른 것의 후행이 될 수 없습니다.', 'warn'); return; }
+          if (!pp) { toast('수집 작업은 후속 작업으로 연결할 수 없습니다.', 'warn'); return; }
           if (!PIPES.some(x => x.id === from)) {
-            toast('수집이 가공을 깨우는 연결은 모델이 그 원천을 참조해서 생깁니다 — 여기서 잇지 않습니다.', 'warn');
+            toast('수집 → 가공 연결은 모델의 원천 참조로 자동 생성됩니다.', 'warn');
             return;
           }
           setTrigger(to, { trigger_type: 'upstream', upstream_pipeline_id: from },
@@ -711,7 +714,6 @@
        «지금 무엇을 보고 있는지» 가 같은 자리에 남는다(모델 상세와 같은 규칙). */
     const head = el(`<div class="dk-head pl-head-w">
       <div class="pl-dock-h">
-        ${plSq(st === 'wait' && n.paused ? OFF : s.color)}
         <span class="pl-dock-t trunc" title="${esc(n.name)}">${esc(n.name)}</span>
         <span class="pl-dock-k">${s.label}</span>
         ${plBadge(st)}
@@ -721,7 +723,7 @@
       plChip(isIng ? (n.phys || '—') : plSchemaOf(pp), isIng ? (job && job.target) : null));
     const act = $('.pl-act', head);
     act.appendChild(plBtn('상세 열기', 'secondary', null, () => openPipeTab(n.id),
-                          { size: 'md', title: '탭으로 열어 실행 이력과 모델을 봅니다.' }));
+                          { size: 'md', title: '탭으로 열어 실행 이력과 모델 확인' }));
     if (R().canPipeEdit) {
       act.appendChild(plBtn(st === 'err' ? '다시 실행' : '지금 실행', 'primary',
         st === 'err' ? 'rot' : 'play', () => plRunOne(n), { size: 'md', off: !!(isIng && job && job.kind === 'file') }));
@@ -747,60 +749,67 @@
     scroll.appendChild(b);
 
     if (S.plDockTab === 'link') {
-      const list = (title, names, empty) => `<div class="col g6">
-        <span class="sect-t">${esc(title)}</span>
-        ${names.length ? names.map(x => `<div class="pl-linkrow">${ic14('flow', 'fnt')}<span class="t12 trunc">${esc(x)}</span></div>`).join('')
-          : `<span class="t12 fnt">${esc(empty)}</span>`}</div>`;
+      const list = (title, names, empty) => `<div class="pl-kv"><div class="pl-kv-h">${esc(title)}</div>
+        ${names.length ? names.map(x => `<div class="pl-linkrow trunc">${esc(x)}</div>`).join('')
+          : `<div class="pl-linkrow mut">${esc(empty)}</div>`}</div>`;
       grid.classList.add('one');
       grid.appendChild(el(`<div class="pl-links">
-        ${list('선행 ' + ups.length + '개', ups, '기다리는 것이 없습니다 — 흐름의 시작입니다.')}
-        ${list('후속 ' + downs.length + '개', downs, '이어지는 것이 없습니다.')}</div>`));
+        ${list('선행 ' + ups.length + '개', ups, '선행 작업 없음')}
+        ${list('후속 ' + downs.length + '개', downs, '후속 작업 없음')}</div>`));
       return plChrome(p);
     }
 
     if (S.plDockTab === 'alert') {
       grid.classList.add('one');
-      grid.appendChild(plAlertBox(n, st, badUp, true));
+      grid.appendChild(plAlertBox(n, st, badUp));
       return plChrome(p);
     }
 
     /* 실행 정보 — 왼쪽 속성, 오른쪽 최근 실행 */
     const l = plLast(n);
-    grid.appendChild(plKv([
+    const left = el('<div class="col g8"></div>');
+    grid.appendChild(left);
+    left.appendChild(plKv([
       ['실행 방식', esc(plTrigger(n))],
       ['최근 실행', `<span class="num">${esc(l && l.at ? shortTime(l.at) : '실행 이력 없음')}</span>`],
       ['소요', `<span class="num">${esc(l && l.sec != null ? durLabel(l.sec) : '—')}</span>`],
-      ['다음 단계', esc(downs.length ? downs.join(' · ') : '이어지는 것이 없습니다.')],
+      ['다음 단계', esc(downs.length ? downs.join(' · ') : '후속 작업 없음')],
     ], {
       title: '속성',
       edit: R().canPipeEdit && pp ? () => pipeCfgModal(pp)
         : R().canPipeEdit && job ? () => ingestModal(job) : null,
     }));
 
+    if (n.paused) left.appendChild(el('<span class="t12 mut">예약 꺼짐 · 수동 실행만 가능</span>'));
+
     const right = el('<div class="col g10" style="min-width:0"></div>');
-    right.appendChild(el(`<div class="row g8">
-      <span class="sect-t f1">최근 실행</span>
-      <span class="t11 fnt">최근 10회 · 왼쪽이 과거</span></div>`));
-    const rr = plRuns(n.id, n.kind, 10);
-    if (rr.loading) right.appendChild(el('<span class="t12 fnt">실행 이력을 불러오는 중…</span>'));
-    else if (rr.err) right.appendChild(el(`<span class="t12 fnt">실행 이력을 불러오지 못했습니다: ${esc(rr.err)}</span>`));
-    else right.appendChild(plBars(rr.items));
-    right.appendChild(plAlertBox(n, st, badUp, false));
+    right.appendChild(plRecent(plRuns(n.id, n.kind, 10)));
+    right.appendChild(plAlertBox(n, st, badUp));
     grid.appendChild(right);
     return plChrome(p);
   }
 
+  /* 최근 실행 카드 — 흐름 상세와 수집 탭이 함께 쓴다 */
+  function plRecent(rr) {
+    const n = (rr.items || []).length;
+    const c = el(`<div class="pl-tile"><div class="pl-tile-h"><b>최근 실행</b>
+      ${n ? `<span class="t12 mut sp">최근 ${n}회 · 왼쪽부터 오래된 순</span>` : ''}</div></div>`);
+    c.appendChild(rr.loading ? el('<span class="t12 fnt">실행 이력을 불러오는 중…</span>')
+      : rr.err ? el(`<span class="t12 fnt">실행 이력을 불러오지 못했습니다: ${esc(rr.err)}</span>`) : plBars(rr.items));
+    return c;
+  }
+
   /* 알림 상자 — 실패했거나 선행이 실패해 대기 중일 때만 붉은 상자다.
      아무 문제가 없으면 그렇다고 한 줄로 말한다(빈 자리로 두면 «못 받았나» 로 읽힌다). */
-  function plAlertBox(n, st, badUp, full) {
+  function plAlertBox(n, st, badUp) {
     const l = plLast(n);
     if (st === 'err') {
       const w = el(`<div class="pl-alert">${ic('alert')}
         <div class="f1 col g4">
           <span class="b6 t13">마지막 실행이 실패했습니다${l && l.at ? ` (${esc(shortTime(l.at))})` : ''}.</span>
           <span class="t12">${esc(n.kind === 'ingest'
-            ? '실행 이력에서 실패한 실행을 누르면 원천이 무엇을 돌려줬는지 로그로 볼 수 있습니다.'
-            : '실패한 모델을 고르면 그 모델의 dbt 로그가 열립니다.')}</span>
+            ? '실행 이력에서 실패 건을 선택하면 원천 응답 로그를 확인할 수 있습니다.'
+            : '실패한 모델을 선택하면 그 모델의 dbt 로그가 열립니다.')}</span>
         </div></div>`);
       const b = plBtn('이력 보기', 'secondary', null, () => openPipeTab(n.id));
       w.appendChild(b);
@@ -810,17 +819,16 @@
       const w = el(`<div class="pl-alert">${ic('alert')}
         <div class="f1 col g4">
           <span class="b6 t13">선행 실패로 대기 중입니다.</span>
-          <span class="t12">${esc(badUp.map(x => x.name).join(' · '))} 이(가) 실패해 이 단계가 시작되지 않았습니다.</span>
+          <span class="t12">${esc(badUp.map(x => x.name).join(' · '))} 실패로 실행되지 않았습니다.</span>
         </div></div>`);
       const b = plBtn('선행 보기', 'secondary', null, () => { S.plSel = badUp[0].id; render(); });
       w.appendChild(b);
       return w;
     }
-    const msg = st === 'run' ? '지금 실행 중입니다.'
-      : n.paused ? '예약이 꺼져 있습니다. 지금 실행 버튼으로만 돕니다.'
-      : !l || !l.at ? '아직 실행한 적이 없습니다.'
-      : '마지막 실행이 정상으로 끝났습니다.';
-    return el(`<div class="pl-ok ${full ? 'full' : ''}">${ic14('checkc')}<span>${esc(msg)}</span></div>`);
+    const [k, icon, msg] = st === 'run' ? ['info', 'clock', '지금 실행 중입니다.']
+      : !l || !l.at ? ['info', 'info', '실행 이력이 없습니다.']
+      : ['ok', 'checkc', '최근 실행이 정상 완료되었습니다.'];
+    return el(`<div class="note ${k}">${ic14(icon)}<span>${esc(msg)}</span></div>`);
   }
 
   /* 가공 파이프라인이 쓰는 스키마 — 실행 대상 모델의 저장 위치에서 뽑는다 */
@@ -834,9 +842,9 @@
   /* 수집 작업의 설명 — 서버가 설명 칸을 주지 않으므로 원천·대상으로 한 줄을 만든다 */
   function plIngDesc(job, n) {
     if (!job) return '';
-    const src = job.kind === 'file' ? '올린 파일' : (ingUrl(job) ? '원천 API' : '외부 원천');
-    return `${src}에서 받아 ${n.phys || job.phys || ''} 에 적재합니다.`
-      + (job.kind === 'file' ? ' 파일을 올릴 때 그 자리에서 적재합니다.' : '');
+    const src = job.kind === 'file' ? '업로드 파일' : (ingUrl(job) ? '원천 API' : '외부 원천');
+    return `${src}에서 수집하여 ${n.phys || job.phys || ''} 에 적재합니다.`
+      + (job.kind === 'file' ? ' 파일 업로드 시 적재됩니다.' : '');
   }
 
   async function plRunOne(n) {
@@ -867,9 +875,7 @@
     const center = el('<div class="mod-c col pl-ing" style="min-height:0"></div>');
     const body = el('<div class="f1 col" style="overflow:auto"></div>');
 
-    /* 머리 — 원본의 제목줄 그대로. 이름·단계·상태·저장 위치·동작이 한 줄이다. */
     const head = el(`<div class="pl-head">
-      ${plSq(st === 'wait' && j.paused ? OFF : s.color)}
       <span class="pl-head-t trunc" title="${esc(j.name)}">${esc(j.name)}</span>
       <span class="pl-dock-k">${s.label}</span>
       ${plBadge(st)}
@@ -892,8 +898,7 @@
       const w = el(`<div class="pl-alert big">${ic('alert')}
         <div class="f1 col g6">
           <span class="b6 t14">마지막 수집이 실패했습니다${lr.start ? ` (${esc(shortTime(lr.start))})` : ''}.</span>
-          <span class="t13">원천이 무엇을 돌려줬는지는 실행 로그에 남아 있습니다.
-            인증·주소·응답 형식이 바뀌면 여기서 먼저 드러납니다.</span>
+          <span class="t13">원천 응답은 실행 로그에서 확인할 수 있습니다.</span>
           <div class="row g6"></div>
         </div></div>`);
       const row = $('.row.g6', w);
@@ -922,11 +927,8 @@
     pane.appendChild(grid);
 
     const left = el('<div class="col g10"></div>');
-    left.appendChild(el('<span class="sect-t">최근 실행</span>'));
     const rr = plRuns(j.id, 'ingest', 10);
-    if (rr.loading) left.appendChild(el('<span class="t12 fnt">불러오는 중…</span>'));
-    else if (rr.err) left.appendChild(el(`<span class="t12 fnt">${esc(rr.err)}</span>`));
-    else left.appendChild(plBars(rr.items));
+    left.appendChild(plRecent(rr));
     const okRun = (rr.items || []).find(x => x.st === 'ok');
     left.appendChild(plKv([
       ['실행 방식', esc(j.paused ? '예약 꺼짐' : (nextRunLabel(j.nextRun) || j.freq || '수동 실행'))],
@@ -937,7 +939,7 @@
 
     const right = el('<div class="col g8" style="min-width:0"></div>');
     if (j.kind === 'file') {
-      right.appendChild(el('<span class="t12 fnt">파일 수집은 파일을 올릴 때 그 자리에서 적재합니다. 예약 실행 이력이 없습니다.</span>'));
+      right.appendChild(el('<span class="t12 fnt">파일 커넥터는 업로드 시 적재되며 예약 실행 이력이 없습니다.</span>'));
     } else {
       const t = el(`<div class="wc-table wc-table--compact"><div class="wc-table__scroll">
         <table><thead><tr><th>실행</th><th style="width:96px">상태</th>
@@ -947,9 +949,9 @@
       const rows = plRuns(j.id, 'ingest', 20);
       if (rows.loading) $('.wc-table__scroll', t).appendChild(el('<div class="wc-table__empty">불러오는 중…</div>'));
       else if (rows.err) $('.wc-table__scroll', t).appendChild(el(`<div class="wc-table__empty">${esc(rows.err)}</div>`));
-      else if (!(rows.items || []).length) $('.wc-table__scroll', t).appendChild(el('<div class="wc-table__empty">아직 실행한 적이 없습니다.</div>'));
+      else if (!(rows.items || []).length) $('.wc-table__scroll', t).appendChild(el('<div class="wc-table__empty">실행 이력이 없습니다.</div>'));
       else rows.items.forEach(x => {
-        const tr = el(`<tr style="cursor:pointer" title="누르면 로그가 열립니다">
+        const tr = el(`<tr style="cursor:pointer" title="클릭하여 로그 보기">
           <td><span class="mono t12 trunc">${esc(x.id)}</span></td>
           <td>${plBadge(x.st)}</td>
           <td class="num" style="color:var(--w-text-2)">${esc(x.start ? shortTime(x.start) : '—')}</td>
@@ -958,7 +960,6 @@
         tb.appendChild(tr);
       });
       right.appendChild(t);
-      right.appendChild(el('<span class="t11 fnt">실행을 누르면 로그 탭에서 그 실행의 로그를 엽니다.</span>'));
     }
     grid.appendChild(right);
     return center;
@@ -979,7 +980,6 @@
       ['실행 방식', esc(j.paused ? '예약 꺼짐' : (j.freq || '수동 실행'))],
       ['다음 실행', esc(nextRunLabel(j.nextRun) || '—')],
     ], { title: '수집 설정', edit: r.canPipeEdit ? () => ingestModal(j) : null }));
-    w.appendChild(el('<span class="t11 fnt">수집은 «가져와서 그대로 넣기» 만 합니다. 컬럼을 고르거나 값을 바꾸는 것은 데이터 모델의 일입니다.</span>'));
     return w;
   }
 
@@ -989,7 +989,7 @@
     const rr = plRuns(j.id, 'ingest', 20);
     if (rr.loading) { w.appendChild(el('<span class="t12 fnt">불러오는 중…</span>')); return w; }
     const items = rr.items || [];
-    if (!items.length) { w.appendChild(el('<span class="t12 fnt">아직 실행한 적이 없습니다.</span>')); return w; }
+    if (!items.length) { w.appendChild(el('<span class="t12 fnt">실행 이력이 없습니다.</span>')); return w; }
     const cur = items.find(x => x.id === S.plLogRun) || items.find(x => x.st === 'err') || items[0];
 
     const pick = el(`<div class="row g8"><span class="sect-t">실행</span>
@@ -1031,30 +1031,20 @@
       && (x.__flow.order || []).includes(n.id)) : null;
     const e = el(`<div class="pn pl-pn ${src ? 'src' : ''} ${marker ? 'done' : ''} ${ro ? 'pn-ro' : ''} ${S.pipeNodeK === n.key ? 'sel' : ''}"
         data-pk="${n.key}"
-        title="${esc(d.name)}\n${esc(d.phys)}${ro ? '\n조회 전용 — 적재는 원래 담당 파이프라인이 맡습니다'
+        title="${esc(d.name)}\n${esc(d.phys)}${ro ? '\n조회 전용 — 적재는 담당 파이프라인에서 수행합니다'
           + (owner ? '\n적재 담당: ' + esc(owner.name) : '')
           : src ? '\n참조 전용 · 실행하지 않음' : marker ? '' : '\n실행 순서 ' + seq}"
         style="left:${n.x}px;top:${n.y}px">
-      <div class="pn-t" style="background:${marker ? 'var(--accents-mint)' : ro ? OFF
-        : st === 'err' ? 'var(--w-danger)' : grpColor(d)}"></div>
-      <div class="pl-pn-b">
-        <div class="pl-pn-h">
-          <span class="pl-pn-n mono trunc">${esc(d.name)}</span>
-          ${marker ? ic14('checkc', 'fnt') : ro ? '' : plDot(st)}</div>
-        <div class="pl-pn-m">
-          <span class="mono trunc">${esc(d.phys)}</span>
-          <span class="pl-pn-d num">${ro ? '조회 전용'
-            : esc(rn && rn.dur && rn.dur !== '—' ? rn.dur
-              : src ? '참조' : marker ? '' : tone(st).label)}</span></div>
-      </div>
-      <span class="pport i"></span><span class="pport o" data-pport="${n.key}"></span>
+      ${marker ? ic14('checkc') : ro ? '' : plDot(st)}
+      <span class="pl-n-t"><b><span class="trunc">${esc(d.name)}</span>${plRel(n.rel)}</b>
+        ${marker ? '' : `<span class="trunc">${esc(d.phys)}</span>`}</span>
+      <span class="pl-n-w">${ro ? '조회 전용' : esc(rn && rn.dur && rn.dur !== '—' ? rn.dur
+        : src ? '참조' : marker ? '' : tone(st).label)}</span>
+      ${edit ? `<span class="pport i"></span><span class="pport o" data-pport="${n.key}"></span>` : ''}
       ${edit ? `<button class="pn-x" data-prm="${n.key}" title="캔버스에서 제거">${ic14('x')}</button>` : ''}</div>`);
     return e;
   };
 
-  /* 하단 상세 — 고른 모델의 빌드 결과. 원본의 탭 순서를 따른다.
-     이력(dbt 호출 단위 전체 이력)은 원본에 그려지지 않았지만 다른 자리에 갈 곳이
-     없는 실제 기능이라 마지막 탭으로 남긴다. */
   const MTABS = [['result', '실행 결과'], ['quality', '품질 결과'], ['log', '로그'], ['hist', '이력']];
   const MTAB_KO = { '빌드 정보': 'result', '품질 결과': 'quality', '로그': 'log', '이력': 'hist' };
 
@@ -1075,8 +1065,7 @@
 
     const head = el(`<div class="dk-head pl-head-w">
       <div class="pl-dock-h">
-        ${plSq(d ? grpColor(d) : 'var(--w-border-strong)')}
-        <span class="pl-dock-t mono trunc" title="${esc(d ? d.name : '')}">${esc(d ? d.name : '모델을 고르세요')}</span>
+        <span class="pl-dock-t trunc ${d ? 'mono' : ''}" title="${esc(d ? d.name : '')}">${esc(d ? d.name : '모델을 선택하세요')}</span>
         ${d ? `<span class="pl-dock-k">${esc(grpOf(d))}</span>${plBadge(rn.st)}` : ''}
         <span class="pl-chip-h"></span>
         <div class="pl-act"></div></div></div>`);
@@ -1123,13 +1112,12 @@
         ['실행 순서', `<span class="num">${esc(ord != null ? ord + ' / ' + taskCount(pp) : '—')}</span>`],
         ['생성 방식', esc(d.mat === '—' ? 'SOURCE — 외부 적재' : matKo(d.mat))],
       ]));
-      left.appendChild(el('<span class="t11 fnt">모델 정의·SQL 은 데이터 모델에서 봅니다.</span>'));
       grid.appendChild(left);
       grid.appendChild(plModelTrend(d));
     } else if (S.pipeTab === 'log') {
 
-      const wait = rn.st === 'wait' ? '아직 실행하지 않았습니다.'
-        : rn.st === 'skip' ? '앞 단계가 실패해 실행하지 않았습니다. (SKIP)'
+      const wait = rn.st === 'wait' ? '실행하지 않았습니다.'
+        : rn.st === 'skip' ? '선행 단계 실패로 건너뜀 (SKIP)'
         : '로그를 불러오는 중…';
       const box = el(`<div class="code" style="max-height:100%">${esc(wait)}</div>`);
       const cap = el('<span class="t11 fnt"></span>');
@@ -1139,7 +1127,7 @@
          보면, 노드는 성공인데 __runId 가 비어 로그를 못 부르는 경우가 생긴다. */
       const runId = rn.runId || pp.__runId;
       if (rn.st !== 'wait' && rn.st !== 'skip') {
-        if (!runId) box.textContent = '실행 기록은 있는데 어느 실행인지 알 수 없어 로그를 불러오지 못했습니다. 화면을 새로 고쳐 주세요.';
+        if (!runId) box.textContent = '실행 ID 가 없어 로그를 불러올 수 없습니다. 화면을 새로고침해 주세요.';
         else api(`/pipelines/${enc(pp.id)}/runs/${enc(runId)}/nodes/${enc(n.id)}/log`)
           .then(r2 => {
             box.textContent = r2.log || '(로그가 비어 있습니다)';
@@ -1174,8 +1162,6 @@
     return plChrome(p);
   };
 
-  /* ── 빌드 추이 — 처리 행 수(막대) · 빌드 시간(선) ────────────────
-     원본의 조합 차트다. 자료는 /history/models/{id} 로, dbt 가 남긴 실행 결과다. */
   const MHIST = {};
   function plModelHist(id) {
     if (MHIST[id]) return MHIST[id];
@@ -1198,7 +1184,7 @@
     if (h.err) return note('추이를 불러오지 못했습니다: ' + h.err);
 
     const items = (h.items || []).slice().reverse();      /* 최신이 먼저 오므로 뒤집는다 */
-    if (!items.length) return note('아직 빌드 기록이 없습니다. 한 번 실행하면 여기에 쌓입니다.');
+    if (!items.length) return note('빌드 이력이 없습니다.');
 
     /* 처리 행 수는 실행 엔진이 남길 때만 있다(Spark 는 rows_affected 를 주지 않는다).
        하나도 없으면 그 칸을 아예 만들지 않는다 — 0 으로 채운 막대는 «행이 0건이었다»
@@ -1209,24 +1195,13 @@
 
     w.appendChild(plTrendTile({
       label: '빌드 시간', items, values: secs, fmt: sec1,
-      caption: `최근 ${items.length}회 · 왼쪽이 과거`,
+      caption: `최근 ${items.length}회 · 왼쪽부터 오래된 순`,
     }));
     if (hasRows) w.appendChild(plTrendTile({ label: '처리 행 수', items, values: rows, fmt: cnt }));
-    else w.appendChild(el('<span class="t11 fnt">처리 행 수는 실행 엔진이 남길 때만 기록됩니다 — 이 모델에는 남아 있지 않아 빌드 시간만 그립니다.</span>'));
+    else w.lastChild.appendChild(el('<span class="t12 mut">처리 행 수 기록이 없어 빌드 시간만 표시합니다.</span>'));
     return w;
   }
 
-  /* ── 추이 한 칸 ─────────────────────────────────────────────────
-     막대 = 회차별 값, 왼쪽이 과거. 값 하나짜리 계열이라 범례를 두지 않는다
-     (제목이 곧 계열 이름이다). 색은 회차의 «상태» 만 말한다 —
-     지난 회차는 중립 회색, 마지막 회차는 강조, 실패한 회차는 실패색.
-
-     **두 지표를 한 판에 겹치지 않는다.** 원본은 행 수(막대)와 빌드 시간(선)을 한
-     상자에 그렸는데, 두 축의 눈금을 맞출 근거가 없어서 화면이 없는 상관관계를
-     지어낸다(초 단위 선이 백만 단위 막대 위에서 오르내리는 것처럼 보였다).
-     지표가 둘이면 판을 둘로 나눈다.
-
-     o = { label, items, values, fmt, caption } */
   const sec1 = (v) => (v == null ? '—' : Number(v).toFixed(1) + '초');
   const cnt = (v) => (v == null ? '—' : Number(v).toLocaleString('ko-KR') + '건');
   const HB = 56;                                   /* 막대 칸 높이 */
@@ -1242,22 +1217,22 @@
 
     const t = el('<div class="pl-tile"></div>');
     t.appendChild(el(`<div class="pl-tile-h">
-      <span class="sect-t">${esc(o.label)}</span>
-      ${o.caption ? `<span class="t11 fnt sp">${esc(o.caption)}</span>` : ''}</div>`));
+      <b>${esc(o.label)}</b>
+      ${o.caption ? `<span class="t12 mut sp">${esc(o.caption)}</span>` : ''}</div>`));
 
     /* 값 + 기준. 마지막 회차가 이 칸의 «지금» 이고, 중앙값이 그것을 읽는 기준이다.
        큰 숫자는 비례 숫자(tabular 아님) — 자릿수를 맞출 상대가 없다. */
     t.appendChild(el(`<div class="pl-tile-v">
       <span class="pl-tile-n">${esc(o.fmt(lastI == null ? null : vals[lastI]))}</span>
-      ${mid != null ? `<span class="t11 fnt num">중앙값 ${esc(o.fmt(mid))}</span>` : ''}
-      ${maxI >= 0 && maxI !== lastI ? `<span class="t11 fnt num">최대 ${esc(o.fmt(vals[maxI]))}</span>` : ''}
+      ${mid != null ? `<span class="t12 mut num">중앙값 ${esc(o.fmt(mid))}</span>` : ''}
+      ${maxI >= 0 && maxI !== lastI ? `<span class="t12 mut num">최대 ${esc(o.fmt(vals[maxI]))}</span>` : ''}
     </div>`));
 
     const plot = el(`<div class="pl-plot" style="height:${HB}px"></div>`);
     o.items.forEach((x, i) => {
       const bad = x.status && x.status !== 'success';
       const hh = known[i] ? Math.max(3, Math.round(vals[i] / max * HB)) : 0;
-      const tone = bad ? 'var(--w-danger)' : i === lastI ? 'var(--w-chart-1)' : 'rgba(142,142,147,.45)';
+      const tone = bad ? 'var(--w-danger-dot)' : i === lastI ? 'var(--w-success-dot)' : '#D4D8E0';
       /* 칸 전체가 hit 영역이다 — 3px 짜리 막대를 정확히 짚게 하지 않는다 */
       const col = el(`<span class="pl-col" title="${esc(fmtDT(x.ranAt))}\n${esc(o.label)} ${esc(o.fmt(vals[i]))}${bad ? '\n실패' : ''}"></span>`);
       col.appendChild(el(`<i style="height:${hh}px;background:${tone}"></i>`));
@@ -1287,38 +1262,34 @@
     const g = gOv || pgraph(pp);
     const sel = S.pipeNodeK;
 
-    /* 고른 모델의 조상·자손. 간선을 따라 끝까지 걷는다(한 단계만 칠하면
-       «이 모델이 결국 무엇을 망가뜨리나» 가 보이지 않는다). */
-    const reach = (dir) => {
-      const out = new Set();
-      if (!sel) return out;
-      const q = [sel];
-      while (q.length) {
-        const cur = q.shift();
-        g.edges.forEach(e => {
-          const [a, b] = dir === 'up' ? [e.to, e.from] : [e.from, e.to];
-          if (a !== cur || out.has(b)) return;
-          out.add(b); q.push(b);
-        });
-      }
-      return out;
-    };
-    const anc = reach('up'), desc = reach('down');
-
+    const near = plReach(g.edges, sel, 'up');
+    plReach(g.edges, sel, 'down').forEach(k => near.add(k));
+    near.add(sel);
     svg.innerHTML = '';
-    g.edges.forEach(e => {
+    const es = g.edges.filter(e => nodeOf(g, e.from) && nodeOf(g, e.to));
+    es.forEach(e => {
       const a = nodeOf(g, e.from), b = nodeOf(g, e.to);
-      if (!a || !b) return;
-      const isUp = sel && (e.to === sel || anc.has(e.to));
-      const isDown = sel && (e.from === sel || desc.has(e.from));
-      const col = isUp ? E_UP : isDown ? E_DOWN : E_OFF;
       const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      p.setAttribute('d', bez(a.x + PW, a.y + PH / 2, b.x, b.y + PH / 2));
+      p.setAttribute('d', bez(a.x + PW, a.y + PH / 2, b.x, b.y + PH / 2 + plInY(es, e, k => nodeOf(g, k).y, PH)));
       p.setAttribute('fill', 'none');
-      p.style.stroke = col;                 /* SVG 의 stroke 속성으로는 var() 가 풀리지 않는다 */
-      p.setAttribute('stroke-width', col === E_OFF ? '1.8' : '2.2');
+      p.style.stroke = near.has(e.from) && near.has(e.to) && b.kind !== 'marker' ? E_ON : E_OFF;   /* SVG 의 stroke 속성으로는 var() 가 풀리지 않는다 */
+      p.setAttribute('stroke-width', '1.4');
       svg.appendChild(p);
     });
+  };
+
+  /* 상자 자리와 «상위·하위» 꼬리표. 서버가 준 열·순서는 그대로 쓰고, 간격만 이 화면의
+     상자 크기에 맞춘다. 열마다 가장 긴 열의 세로 가운데에 모은다. */
+  const _taskGraph = taskGraph;
+  taskGraph = function (pp) {
+    const g = _taskGraph(pp);
+    const xs = [...new Set(g.nodes.map(n => n.x))].sort((a, b) => a - b);
+    const cols = xs.map(x => g.nodes.filter(n => n.x === x).sort((a, b) => a.y - b.y));
+    const most = Math.max(...cols.map(c => c.length), 1);
+    const up = plReach(g.edges, S.pipeNodeK, 'up'), down = plReach(g.edges, S.pipeNodeK, 'down');
+    return { edges: g.edges, seq: g.seq, nodes: cols.flatMap((c, k) => c.map((n, i) => ({ ...n,
+      x: 16 + k * (PW + 64), y: 24 + ((most - c.length) / 2 + i) * (PH + 8),
+      rel: n.kind === 'marker' ? '' : up.has(n.key) ? '상위' : down.has(n.key) ? '하위' : '' }))) };
   };
 
   /* ── 가공 탭 본문 — 상단 요약 줄 + 캔버스 + 하단 상세 ── */
@@ -1343,17 +1314,17 @@
 
     const center = el('<div class="mod-c col pl-tr" style="min-height:0"></div>');
     const meta = [TRIG_LABEL[pp.trigger] || pp.freq || '수동 실행',
-                  pp.last && pp.last !== '아직 실행 전' ? pp.last : '실행 이력 없음',
+                  pp.last && pp.last !== '실행 전' ? pp.last : '실행 이력 없음',
                   `모델 ${taskCount(pp)}개`,
                   pp.dur && pp.dur !== '—' ? pp.dur : null].filter(Boolean).join(' · ');
     const bar = el(`<div class="mod-bar pl-bar">
       <span class="row g8" id="pdHead" style="min-width:0;flex:1 1 auto;overflow:hidden;cursor:context-menu"
-        title="${esc(meta)} — 우클릭하면 설정 메뉴가 열립니다">
+        title="${esc(meta)} — 우클릭: 설정 메뉴">
         ${plBadge(pp.status)}
         <span class="t12 fnt trunc" style="min-width:0">${esc(meta)}</span></span>
       <div class="row g6" style="flex:none">
-        ${r.canPipeEdit ? `<button type="button" class="wc-btn wc-btn--sm wc-btn--secondary" id="pdCfg">설정</button>` : ''}
-        ${r.canPipeEdit ? `<button type="button" class="wc-btn wc-btn--sm wc-btn--primary" id="pdRunAll">
+        ${r.canPipeEdit ? `<button type="button" class="wc-btn wc-btn--md wc-btn--secondary" id="pdCfg">설정</button>` : ''}
+        ${r.canPipeEdit ? `<button type="button" class="wc-btn wc-btn--md wc-btn--primary" id="pdRunAll">
           ${ic14(pp.status === 'err' ? 'rot' : 'play')}<span>전체 실행</span></button>` : ''}
         <button class="iconbtn" id="pdMore" title="파이프라인 메뉴">${ic14('dots')}</button>
       </div></div>`);
@@ -1361,14 +1332,7 @@
 
     const stage = el('<div class="col" style="flex:1 1 0;min-height:120px;overflow:hidden"></div>');
     const canvas = pipeCanvas(pp, false);
-    /* 범례 — 선 색이 무엇을 뜻하는지. 배율 알약(.zoomlbl)과 같은 층에 둔다. */
-    canvas.appendChild(el(`<div class="pl-leg">
-      <span><em style="background:${E_UP}"></em>선택 모델의 상위</span>
-      <span><em style="background:${E_DOWN}"></em>선택 모델의 하위</span>
-      <i></i>
-      <span>${plDot('ok')}성공</span>
-      <span>${plDot('run')}실행 중</span>
-      <span>${plDot('err')}실패</span></div>`));
+    canvas.appendChild(plLegend([['상위', '선택 모델의 상위'], ['하위', '선택 모델의 하위']]));
     stage.appendChild(canvas);
     center.appendChild(stage);
     center.appendChild(pipeDock(pp));
@@ -1401,10 +1365,6 @@
     return st;
   };
 
-  /* 흐름을 받아온 시각을 남긴다 — 요약 줄의 «기준» 이 그것이다.
-     원본의 «마지막 갱신» 자리인데, 그 값은 «이 화면이 언제의 사실을 보여주고
-     있는가» 라 받아온 순간을 적어야 맞는다. 래핑 대신 전체를 다시 쓴다 —
-     한 줄(PF.__at) 때문에 요청을 두 번 보낼 이유가 없다. */
   pdagLoad = function () {
     if (PF.loading) return;
     PF.loading = true; PF.err = null;
@@ -1452,12 +1412,13 @@
   /* 도움말 — 바뀐 조작을 반영한다 */
   if (typeof HELP === 'object' && HELP.pipeline) {
     HELP.pipeline.items = [
-      '왼쪽 목록은 INGEST(수집)와 TRANSFORM(가공) 두 단계입니다. 이름으로 검색하고, 영역 제목을 눌러 접습니다.',
-      '흐름도의 카드 색 띠는 단계, 오른쪽 점과 문구는 지금 상태입니다.',
-      '카드를 누르면 아래에 상세가 열리고, 상세 열기 를 누르면 탭으로 엽니다.',
-      '연결 편집 을 켜면 카드의 연결점을 끌어 «선행 완료 후» 를 잇고, 연결 라벨을 눌러 끊습니다.',
-      '수집 → 가공 연결은 모델이 그 원천을 참조해서 생깁니다 — 화면에서 잇거나 끊지 않습니다.',
-      '가공 탭에서 모델 카드를 누르면 그 모델의 빌드 결과·품질 결과·로그를 봅니다.',
+      '왼쪽 목록은 INGEST(수집)와 TRANSFORM(가공) 두 단계입니다. 이름으로 검색하고, 영역 제목을 클릭하여 접습니다.',
+      '새 파이프라인은 왼쪽 위의 「파이프라인 생성」에서 시작합니다. 실행할 모델은 데이터맵에서 선택합니다.',
+      '흐름도의 점과 오른쪽 문구는 현재 상태입니다. 선택한 항목의 선행·후속 작업이 표시됩니다.',
+      '카드를 클릭하면 아래에 상세가 열리고, 상세 열기 를 클릭하면 탭으로 열립니다.',
+      '연결 편집 을 켜면 연결점을 드래그해 선행 연결을 추가하고, 연결 라벨을 클릭해 해제합니다.',
+      '수집 → 가공 연결은 모델의 원천 참조로 자동 생성되며 직접 편집할 수 없습니다.',
+      '가공 탭에서 모델 카드를 클릭하면 그 모델의 빌드 결과·품질 결과·로그를 확인합니다.',
     ];
   }
 })();

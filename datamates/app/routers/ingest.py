@@ -40,7 +40,7 @@ def _decode(raw: bytes) -> str:
         except UnicodeDecodeError:
             continue
     raise ApiError("INVALID_ARGUMENT",
-                   "파일 인코딩을 읽지 못했습니다. UTF-8 로 저장해 다시 올려 주세요.")
+                   "파일 인코딩을 확인할 수 없습니다. UTF-8 로 저장한 후 다시 업로드해 주세요.")
 
 
 class PreviewIn(BaseModel):
@@ -99,7 +99,7 @@ def _users_block(target: str, verb: str) -> None:
     if users:
         raise ApiError("MODEL_IN_USE",
                        f"{', '.join(users[:5])} 이(가) {ingest.RAW_SCHEMA}.{target} 을(를) "
-                       f"쓰고 있어 {verb} 수 없습니다. 모델에서 먼저 참조를 끊어 주세요.")
+                       f"사용 중이므로 {verb} 수 없습니다. 모델에서 참조를 먼저 해제해 주세요.")
 
 
 def _secret_names(cfg: dict[str, Any]) -> set[str]:
@@ -319,7 +319,7 @@ async def preview_file(file: UploadFile,
     if len(raw) > MAX_UPLOAD:
         raise ApiError("INVALID_ARGUMENT",
                        f"파일이 너무 큽니다 ({MAX_UPLOAD // 1024 // 1024}MB 까지). "
-                       f"나눠서 올리거나 API 수집을 써 주세요.")
+                       f"나누어 업로드하거나 API 수집을 사용해 주세요.")
     rows = ingest.parse_file(_decode(raw), {"format": format, "delimiter": delimiter})
     return {"columns": ingest.infer_columns(rows), "rows": rows[:20],
             "sampled": len(rows), "filename": file.filename}
@@ -368,7 +368,7 @@ def update_job(job_id: str, body: JobIn) -> dict[str, Any]:
     target = fields.get("target") or job["target"]
     if target != job["target"]:
         _target_conflict(target, job_id)
-        _users_block(job["target"], "옮길")
+        _users_block(job["target"], "이동할")
 
     merged = {**job, **fields, "id": job_id}
     others = [j for j in store.ingest_jobs() if j["id"] != job_id]
@@ -482,7 +482,7 @@ def trigger_run(job_id: str) -> dict[str, Any]:
         raise not_found("수집 작업")
     if job["kind"] != "api":
         raise ApiError("INVALID_ARGUMENT",
-                       "파일 수집은 파일을 올릴 때 적재합니다. 파일 올리기를 써 주세요.")
+                       "파일 커넥터는 업로드 시 적재됩니다. 파일 업로드를 사용해 주세요.")
 
     dag_id = ingestdag.dag_id_of(job_id)
     try:
@@ -590,5 +590,5 @@ def set_paused(job_id: str, paused: bool = Body(embed=True)) -> dict[str, Any]:
         dag = af.dag_set_paused(ingestdag.dag_id_of(job_id), paused)
     except af.AirflowError as e:
         raise ApiError("UPSTREAM_UNAVAILABLE",
-                       f"예약 상태를 바꾸지 못했습니다. {e}", status=503) from e
+                       f"예약 상태를 변경하지 못했습니다. {e}", status=503) from e
     return {"paused": bool(dag.get("is_paused"))}

@@ -43,7 +43,7 @@ removeNode = function (id, hard) {
   if (down.length) {
     const nm = byId(id).name, names = down.map(x => (byId(x) || {}).name).filter(Boolean);
     confirmBox({ title: '하위 모델도 함께 제거', ok: '함께 제거', danger: true,
-      body: `${nm} 은(는) 아래 모델의 입력 데이터입니다.\n\n${names.map(x => '· ' + x).join('\n')}\n\n입력 없이는 만들 수 없으므로 함께 캔버스에서 제거됩니다.` },
+      body: `${nm} 은(는) 아래 모델의 입력 데이터입니다.\n\n${names.map(x => '· ' + x).join('\n')}\n\n입력 없이는 생성할 수 없으므로 함께 캔버스에서 제거됩니다.` },
       () => { const q = window.toast; window.toast = () => {};
         down.slice().reverse().forEach(x => _rmNode(x, false));
         window.toast = q;
@@ -63,7 +63,7 @@ confirmDeleteNode = function (id) {
   const links = S.edges.filter(e => e.from === id || e.to === id).length;
   if (!isDeletable(id)) {
     confirmBox({ title: '캔버스에서 제거', ok: '캔버스에서 제거',
-      body: `${d.name} 을(를) 캔버스에서만 제거합니다.\n\n입력 관계 ${links}개도 함께 사라집니다.\n원본 데이터는 삭제되지 않으며 왼쪽 목록에서 다시 추가할 수 있습니다.` },
+      body: `${d.name} 을(를) 캔버스에서만 제거합니다.\n\n입력 관계 ${links}개도 함께 제거됩니다.\n원본 데이터는 삭제되지 않으며 왼쪽 목록에서 다시 추가할 수 있습니다.` },
       () => removeNode(id, false));
     return;
   }

@@ -1,7 +1,7 @@
 /* ── b33 — ── b33 — ── 5. 데이터 파이프라인 : SOURCE · DATA MODEL 을 놓고 연결한다 ── (index.html 블록에서 기계적 추출, 동작 불변) */
 
 /* ── 5. 데이터 파이프라인 : SOURCE · DATA MODEL 을 놓고 연결한다 ── */
-const PW = 212, PH = 84;
+const PW = 272, PH = 48;
 const PIPE_RULE = 'SOURCE와 DATA MODEL을 연결해 데이터 가공 흐름을 구성합니다.';
 S.pipeView = ['build', 'flow', 'cfg'].includes(S.pipeView) ? S.pipeView : 'flow';
 S.pipeNodeK = S.pipeNodeK || null;

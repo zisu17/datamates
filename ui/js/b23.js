@@ -10,7 +10,8 @@
    화면 크기에서 다시 구하고, 한 번이라도 바꿨으면 그 값을 지킨다.
    할당 지점이 12곳(휠·「배율 100%」·「화면에 맞추기」)이라 그곳마다 표시를 남기면
    반드시 하나를 빠뜨린다 — 그래서 값이 바뀌었는지를 렌더 시점에 비교한다. */
-const CANVAS_ZOOM = ['erdZoom', 'pdagZoom', 'pipeZoom'];
+/* 데이터맵만 해당한다. 파이프라인 두 캔버스는 상자가 작아 100% 로 시작한다. */
+const CANVAS_ZOOM = ['erdZoom'];
 S.zoomAuto = {};                    // 자동으로 넣어 둔 값. 이것과 다르면 사용자가 바꾼 것.
 
 function syncCanvasZoom() {
@@ -31,4 +32,4 @@ window.addEventListener('resize', () => { syncCanvasZoom(); });
 /* (wireErd — 이후 정의가 값 캡처 없이 전면 교체. 죽은 층 제거) */
 /* 더보기 메뉴에도 배율 항목을 되살린다 */
 
-HELP.modeling.items[4] = 'ERD의 상자를 두 번 누르면 정의로, 선을 두 번 누르면 연결 설정으로 갑니다. 휠로 확대·축소, 배경을 끌어 이동합니다.';
+HELP.modeling.items[4] = 'ERD의 상자를 더블클릭하면 정의로, 선을 더블클릭하면 연결 설정으로 이동합니다. 휠로 확대·축소, 배경을 드래그하여 이동합니다.';

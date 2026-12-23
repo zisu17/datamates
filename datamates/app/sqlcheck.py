@@ -78,7 +78,7 @@ def validate(sql: str, known_ids: set[str]) -> dict[str, Any]:
     if a["stmts"] > 1:
         errors.append(f"SQL 문장이 {a['stmts']}개입니다. 모델 하나는 SQL 하나여야 합니다.")
     if a["ddl"]:
-        errors.append(f"{a['ddl']} 은(는) 쓸 수 없습니다. 모델은 SELECT 하나로 정의합니다.")
+        errors.append(f"{a['ddl']} 은(는) 사용할 수 없습니다. 모델은 SELECT 하나로 정의합니다.")
     if a["selects"] == 0:
         errors.append("SELECT 가 없습니다. 모델은 조회 결과로 정의합니다.")
     if missing:

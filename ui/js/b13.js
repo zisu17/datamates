@@ -20,9 +20,8 @@ function mpBody(b, n, d) {
 
   /* 품질 규칙 */
   const rs = rulesOf(n.id);
-  const s = el(`<div class="sec"><span class="sec-t">검사 규칙 ${rs.length}개</span>
-    <span class="t11 fnt">여기서 만든 규칙은 데이터 품질 메뉴에도 함께 나타납니다.</span></div>`);
-  if (!rs.length) s.appendChild(el('<span class="t12 fnt">아직 규칙이 없습니다.</span>'));
+  const s = el(`<div class="sec"><span class="sec-t">검사 규칙 ${rs.length}개</span></div>`);
+  if (!rs.length) s.appendChild(el('<span class="t12 fnt">규칙이 없습니다.</span>'));
   rs.forEach(q => {
     const row = el(`<div class="hmrow" style="align-items:center">
       <span class="col f1" style="gap:3px;min-width:0">

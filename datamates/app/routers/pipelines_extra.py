@@ -162,11 +162,11 @@ def validate_edge(pid: str, body: dict[str, Any]) -> dict[str, Any]:
     if src in b["upstream"]:
         raise ApiError("GRAPH_DUPLICATE_EDGE", "이미 연결되어 있습니다.")
     if dst in manifest.lineage(src)["upstream"] or dst == src:
-        raise ApiError("GRAPH_CYCLE", "순환 연결은 만들 수 없습니다.")
+        raise ApiError("GRAPH_CYCLE", "순환 연결은 생성할 수 없습니다.")
 
     return {"valid": True,
             "message": (f"{a['name']} → {b['name']} 연결은 "
-                        f"{b['name']} 의 SQL 에 ref('{src}') 를 추가하면 만들어집니다.")}
+                        f"{b['name']} 의 SQL 에 ref('{src}') 를 추가하면 생성됩니다.")}
 
 
 class PausedIn(BaseModel):
@@ -186,7 +186,7 @@ def set_paused(pid: str, body: PausedIn) -> dict[str, Any]:
     if not af.dag_get(dag_id):
         raise ApiError(
             "UPSTREAM_UNAVAILABLE",
-            f"{p['name']} 의 DAG 이 아직 Airflow 에 등록되지 않았습니다. "
+            f"{p['name']} 의 DAG 이 Airflow 에 등록되지 않았습니다. "
             "잠시 뒤 다시 시도해 주세요.", {"dagId": dag_id}, status=503)
     af.dag_set_paused(dag_id, body.paused)
     state.invalidate()

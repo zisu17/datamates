@@ -27,7 +27,7 @@ SOURCE_TYPES = {"seed", "source"}
 def _load_raw() -> dict[str, Any]:
     if not MANIFEST_PATH.exists():
         raise FileNotFoundError(
-            f"{MANIFEST_PATH} 가 없습니다. 프로젝트 루트에서 `dbt parse` 를 한 번 돌려 주세요.")
+            f"{MANIFEST_PATH} 가 없습니다. 프로젝트 루트에서 `dbt parse` 를 실행해 주세요.")
     mtime = MANIFEST_PATH.stat().st_mtime
     with _lock:
         if _cache["mtime"] == mtime and _cache["data"] is not None:

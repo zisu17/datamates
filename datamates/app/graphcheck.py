@@ -204,30 +204,39 @@ def explore(refresh: bool = False) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- 지표 미리보기
 
-def preview(metric: str, by: str | None = None, definition: str | None = None) -> dict[str, Any]:
+def _database_env() -> tuple[str, dict[str, str]]:
+    """(읽기 전용 토큰, t2s 가 창고에 붙는 환경 변수)."""
+    s = warehouse.settings()
+    catalog = s["DATABRICKS_CATALOG"]
+    # 정의의 source 는 스키마 없는 이름(orders)이라, 그 테이블들이 사는 스키마를 접속의 기본 스키마로 준다.
+    schemas = sorted({c["schema"] for c in _definition_columns().get("columns") or [] if c.get("catalog") == catalog})
+    if len(schemas) != 1:
+        raise ApiError("INVALID_ARGUMENT", f"정의가 읽는 스키마가 하나가 아닙니다: {', '.join(schemas) or '없음'}")
+    token = os.environ.get("DATABRICKS_TOKEN_READONLY") or s["DATABRICKS_TOKEN"]
+    return token, {"DATABASE_URL": (f"databricks://token:{quote(token, safe='')}@{s['DATABRICKS_HOST']}"
+                                    f"?http_path={quote(s['DATABRICKS_HTTP_PATH'], safe='')}"
+                                    f"&catalog={quote(catalog, safe='')}&schema={quote(schemas[0], safe='')}"),
+                   "DB_SCHEMA": schemas[0], "MAX_ROWS": "200", "QUERY_TIMEOUT": "120"}
+
+
+def preview(metric: str, by: str | None = None, definition: str | None = None, run: bool = True) -> dict[str, Any]:
     """지표 값 — `t2s compile <지표> [--by <필드>[__단위]] --run`. 쿼리는 읽기 전용 토큰으로 돈다.
 
-    definition 을 주면 그래프가 아니라 그 정의 파일(게시 전 초안 포함)로 계산한다."""
+    definition 을 주면 그래프가 아니라 그 정의 파일(게시 전 초안 포함)로 계산한다.
+    run=False 면 창고에 묻지 않고 SQL 만 만든다."""
     if not configured():
         raise ApiError("UPSTREAM_UNAVAILABLE", "시맨틱 그래프 서버(DATAMATES_GRAPH_URL)가 연결되지 않았습니다.",
                        status=503)
     if not _METRIC.match(metric or "") or (by and not _BY.match(by)):
         raise ApiError("INVALID_ARGUMENT", "지표는 «데이터셋.지표», 기준은 «데이터셋.필드[__month]» 모양이어야 합니다.")
-    s = warehouse.settings()
-    catalog = s["DATABRICKS_CATALOG"]
-    # 정의의 source 는 스키마 없는 이름(orders)이라, 그 표들이 사는 스키마를 접속의 기본 스키마로 준다.
-    schemas = sorted({c["schema"] for c in _definition_columns().get("columns") or [] if c.get("catalog") == catalog})
-    if len(schemas) != 1:
-        raise ApiError("INVALID_ARGUMENT", f"정의가 읽는 스키마가 하나가 아닙니다: {', '.join(schemas) or '없음'}")
-    token = os.environ.get("DATABRICKS_TOKEN_READONLY") or s["DATABRICKS_TOKEN"]
-    env = {**os.environ,
-           "DATABASE_URL": (f"databricks://token:{quote(token, safe='')}@{s['DATABRICKS_HOST']}"
-                            f"?http_path={quote(s['DATABRICKS_HTTP_PATH'], safe='')}"
-                            f"&catalog={quote(catalog, safe='')}&schema={quote(schemas[0], safe='')}"),
-           "DB_SCHEMA": schemas[0], "TEXT2SQL_MCP_URL": _base(),
-           "TEXT2SQL_MCP_TOKEN": os.environ.get("DATAMATES_GRAPH_TOKEN", ""),
-           "MAX_ROWS": "200", "QUERY_TIMEOUT": "120", "TZ": TIMEZONE}
-    args = [T2S_BIN, "compile", metric, *(["--by", by] if by else []), "--run",
+    token = None
+    env = {**os.environ, "TEXT2SQL_MCP_URL": _base(), "TZ": TIMEZONE,
+           "TEXT2SQL_MCP_TOKEN": os.environ.get("DATAMATES_GRAPH_TOKEN", "")}
+    if run:
+        token, db = _database_env()
+        env.update(db)
+    args = [T2S_BIN, "compile", metric, *(["--by", by] if by else []),
+            *(["--run"] if run else ["--dialect", "databricks"]),
             *(["--definition", definition, "--allow-draft"] if definition else [])]
     started = time.time()
     try:
@@ -243,7 +252,8 @@ def preview(metric: str, by: str | None = None, definition: str | None = None) -
         data = {}
     err = data.get("error") or (None if out.returncode == 0 else {"message": (out.stderr or out.stdout)[-300:]})
     if err:
-        msg = str(err.get("message") if isinstance(err, dict) else err).replace(token, "***")
+        msg = str(err.get("message") if isinstance(err, dict) else err)
+        msg = msg.replace(token, "***") if token else msg
         raise ApiError("INVALID_ARGUMENT", f"지표를 계산하지 못했습니다: {msg}")
     result = data.get("result") or {}
     return {"metric": metric, "by": by, "sql": data.get("sql"), "columns": result.get("columns") or [],

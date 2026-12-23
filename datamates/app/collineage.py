@@ -169,7 +169,7 @@ def _build() -> dict[str, Any]:
         try:
             raw = (DBT_DIR / e["path"]).read_text()
         except OSError:
-            prepared[e["id"]] = (None, "SQL 파일을 읽을 수 없습니다.")
+            prepared[e["id"]] = (None, "SQL 파일을 조회할 수 없습니다.")
             continue
         prepared[e["id"]] = _substitute(raw, e, phys_of)
 

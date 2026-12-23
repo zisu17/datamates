@@ -273,7 +273,7 @@ def _wait_for_dag(dag_id: str, timeout: float = 90.0) -> dict[str, Any]:
             return d
         if time.time() > deadline:
             raise HTTPException(
-                504, f"Airflow 가 {dag_id} 을(를) {timeout:.0f}초 안에 읽지 못했습니다. "
+                504, f"Airflow 가 {dag_id} 을(를) {timeout:.0f}초 안에 불러오지 못했습니다. "
                      "DAG 프로세서 주기(AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL)를 "
                      "확인하거나, DAG 파일에 문법 오류가 없는지 보세요.")
         time.sleep(2)
@@ -317,7 +317,7 @@ def rerun_from(pid: str, run_id: str, body: RunIn) -> dict[str, Any]:
     if p["task_mode"] != "per_model":
         raise HTTPException(
             400, "task_mode 가 single 인 파이프라인은 모델 단위 재실행을 할 수 없습니다. "
-                 "전체를 다시 실행하거나 per_model 로 바꿔 주세요.")
+                 "전체를 다시 실행하거나 per_model 로 변경해 주세요.")
     if not body.from_node or body.from_node not in flow["order"]:
         raise HTTPException(400, "다시 실행할 모델을 지정해 주세요.")
 
@@ -342,7 +342,7 @@ def latest_run(pid: str) -> dict[str, Any]:
     runs = af.dag_runs(daggen.dag_id_of(pid), limit=1)
     if not runs:
         return {"run_id": None, "state": None, "nodes": {},
-                "flow": _flow(p), "message": "아직 실행한 적이 없습니다."}
+                "flow": _flow(p), "message": "실행 이력이 없습니다."}
     return run_detail(pid, runs[0]["dag_run_id"])
 
 
@@ -395,7 +395,7 @@ def run_detail(pid: str, run_id: str) -> dict[str, Any]:
         st = state.node_state(rr.get("status"), ti.get("state"), failed > 0)
         msg = rr.get("message")
         if failed and st == "err" and rr.get("status") in ("success", "pass"):
-            msg = f"모델은 만들어졌지만 테스트 {failed}건이 실패했습니다."
+            msg = f"모델은 생성되었으나 테스트 {failed}건이 실패했습니다."
         nodes[mid] = {
             "state": st,
             "task_id": task_id,

@@ -293,7 +293,7 @@ def _plain(status: str, failures: Any, t: dict[str, Any], e: dict[str, Any]) -> 
     if status == "ok":
         return f"{e['name']} 의 {col} 은(는) 검사를 통과했습니다."
     if status == "unknown":
-        return "아직 검사하지 않았습니다. 파이프라인을 한 번 실행하면 결과가 채워집니다."
+        return "검사 이력이 없습니다. 파이프라인 실행 후 표시됩니다."
     n = int(failures) if isinstance(failures, (int, float)) else 0
     label = "주의" if status == "warn" else "실패"
     return f"{e['name']} 의 {col} 에서 {label} {n}건이 확인되었습니다."

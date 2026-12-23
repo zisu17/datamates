@@ -1,4 +1,4 @@
-"""시맨틱 정의 파일(Ossie) 편집 — 메타 관리 화면이 지표를 «초안» 으로 쓴다.
+"""시맨틱 정의 파일(Ossie) 편집 — 메타 관리 화면이 지표와 테이블 설명을 «초안» 으로 쓴다.
 
 정본은 semantic-definitions 저장소(Git)다. 이 모듈은 그 저장소를 이 컴퓨터에 받아 둔 사본의
 정의 파일 하나만 고친다(DATAMATES_SEMANTIC_DIR + DATAMATES_SEMANTIC_DEFINITION).
@@ -7,7 +7,7 @@ DataMates 가 dbt 프로젝트 파일을 쓰는 것과 같은 방식이다.
   - 화면에서 저장한 지표는 항상 draft 다. 승인은 Git PR 병합이고, 병합하면 CI 가 그래프에 게시한다.
   - 저장할 때마다 `t2s check --static` 으로 검사한다. 문제가 있으면 파일을 저장 전으로 되돌린다.
   - 저장 전에 값만 보려면 preview_metric 을 쓴다. 지표를 끼운 임시 사본으로 계산하고, 정의 파일은 그대로 둔다.
-  - 파일 전체를 다시 쓰지 않는다. 고친 지표 한 덩어리(와 정의 번호 한 줄)만 바꾼다 —
+  - 파일 전체를 다시 쓰지 않는다. 고친 지표(나 설명) 한 덩어리와 정의 번호 한 줄만 바꾼다 —
     이 파일은 목록 들여쓰기가 두 가지로 섞여 있어, 통째로 다시 쓰면 수백 줄이 바뀐다.
   - 게시된 정의와의 차이는 그래프(graphcheck.explore)와 견줘서 보여 준다.
 """
@@ -89,6 +89,11 @@ def state() -> dict[str, Any]:
                 changes.append({**m, "change": "new" if old is None else "changed"})
         changes += [{**{k: old.get(k) for k in ("dataset", "name", "ref", "description", "status")},
                      "change": "removed"} for ref, old in published.items() if ref not in local]
+        described = {d["name"]: d["description"] for d in g["datasets"]}
+        changes += [{"kind": "dataset", "dataset": ds["name"], "name": ds["name"], "ref": ds["name"],
+                     "description": ds.get("description") or "", "change": "changed"}
+                    for ds in doc.get("datasets") or []
+                    if ds["name"] in described and (ds.get("description") or "") != described[ds["name"]]]
     return {"configured": True, "file": os.environ.get("DATAMATES_SEMANTIC_DEFINITION"),
             "revision": graphcheck._ext(doc).get("revision"),
             "publishedRevision": (g or {}).get("revision"), "graph": g is not None,
@@ -162,7 +167,7 @@ def _check(p: Path) -> list[str]:
                              capture_output=True, text=True, timeout=120)
         data = json.loads(out.stdout or "{}")
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
-        return [f"t2s check 를 돌리지 못했습니다: {type(e).__name__}"]
+        return [f"t2s check 를 실행하지 못했습니다: {type(e).__name__}"]
     problems = [p.get("message", str(p)) if isinstance(p, dict) else str(p) for p in data.get("problems") or []]
     return problems or ([] if data.get("ok") else ["t2s check 가 통과하지 않았습니다."])
 
@@ -185,7 +190,7 @@ def _write(p: Path, lines: list[str], before: str, metric: str | None = None) ->
 def _file() -> Path:
     p = path()
     if not p:
-        raise ApiError("UPSTREAM_UNAVAILABLE", "시맨틱 정의 파일이 연결되지 않았습니다(DATAMATES_SEMANTIC_DIR).",
+        raise ApiError("UPSTREAM_UNAVAILABLE", "지표 정의 파일이 연결되지 않았습니다(DATAMATES_SEMANTIC_DIR).",
                        status=503)
     return p
 
@@ -193,15 +198,15 @@ def _file() -> Path:
 def _fields(name: str, body: dict[str, Any], need_description: bool = True) -> tuple[str, str, str, list[str]]:
     """화면이 보낸 지표 값 검사 → (식, 설명, 자료형, 동의어)."""
     if not NAME_RE.match(name):
-        raise ApiError("INVALID_ARGUMENT", "지표 이름은 영문 소문자로 시작하고 소문자·숫자·밑줄만 씁니다.")
+        raise ApiError("INVALID_ARGUMENT", "지표명은 영문 소문자로 시작하고 소문자·숫자·밑줄만 사용할 수 있습니다.")
     expr = (body.get("expression") or "").strip()
     desc = " ".join((body.get("description") or "").split())
     dtype = body.get("datatype") or ""
     syns = [s.strip() for s in body.get("synonyms") or [] if str(s).strip()]
     if not expr or (need_description and not desc):
-        raise ApiError("INVALID_ARGUMENT", "식과 설명을 모두 적어 주세요." if need_description else "식을 적어 주세요.")
+        raise ApiError("INVALID_ARGUMENT", "계산식과 설명을 입력해 주세요." if need_description else "계산식을 입력해 주세요.")
     if dtype not in DATATYPES:
-        raise ApiError("INVALID_ARGUMENT", f"자료형은 {', '.join(DATATYPES)} 중 하나입니다.")
+        raise ApiError("INVALID_ARGUMENT", f"데이터 유형은 {', '.join(DATATYPES)} 중 하나입니다.")
     return expr, desc, dtype, syns
 
 
@@ -248,6 +253,29 @@ def save_metric(dataset: str, name: str, body: dict[str, Any]) -> dict[str, Any]
     return state()
 
 
+def save_description(dataset: str, body: dict[str, Any]) -> dict[str, Any]:
+    """데이터셋(테이블) 설명만 초안으로 고친다. 데이터셋을 만들거나 필드를 바꾸는 것은 Git 에서 한다."""
+    p = _file()
+    desc = " ".join((body.get("description") or "").split())
+    if not desc:
+        raise ApiError("INVALID_ARGUMENT", "설명을 입력해 주세요.")
+    with _LOCK:
+        before = p.read_text(encoding="utf-8")
+        lines = before.splitlines()
+        end = _locate(lines, dataset)[0]
+        start = next(i for i in range(end - 1, -1, -1) if _DS.match(lines[i]))
+        at = next((i for i in range(start + 1, end) if lines[i].startswith("    description:")), None)
+        stop = at = start + 1 if at is None else at
+        if lines[at].startswith("    description:"):
+            stop += 1
+            while stop < end and (not lines[stop].strip() or lines[stop].startswith("     ")):
+                stop += 1                               # 접힌 글(>-)의 이어지는 줄
+        lines[at:stop] = ["    description: >-", f"      {desc}"]
+        _bump(lines)
+        _write(p, lines, before)
+    return state()
+
+
 def preview_metric(dataset: str, name: str, body: dict[str, Any]) -> dict[str, Any]:
     """저장하지 않고 지표 값을 계산한다. body = save_metric 과 같은 값 + by(묶음 기준, 없어도 된다).
 
@@ -268,7 +296,7 @@ def delete_metric(dataset: str, name: str) -> dict[str, Any]:
     """초안 지표만 지운다. 승인된 지표를 없애는 것은 Git 에서 한다."""
     p = path()
     if not p:
-        raise ApiError("UPSTREAM_UNAVAILABLE", "시맨틱 정의 파일이 연결되지 않았습니다.", status=503)
+        raise ApiError("UPSTREAM_UNAVAILABLE", "지표 정의 파일이 연결되지 않았습니다.", status=503)
     with _LOCK:
         before = p.read_text(encoding="utf-8")
         lines = before.splitlines()
@@ -278,7 +306,7 @@ def delete_metric(dataset: str, name: str) -> dict[str, Any]:
             raise not_found(f"지표 {dataset}.{name}")
         item = _yaml().load(textwrap.dedent("\n".join(lines[hit[0]:hit[1]])))[0]
         if graphcheck._ext(item).get("status", "draft") != "draft":
-            raise ApiError("CONFLICT", "승인된 지표는 화면에서 지우지 않습니다. Git 에서 PR 로 지워 주세요.", status=409)
+            raise ApiError("CONFLICT", "승인된 지표는 화면에서 삭제할 수 없습니다. Git PR 로 삭제해 주세요.", status=409)
         del lines[hit[0]:hit[1]]
         if len(items) == 1 and mline is not None:
             del lines[mline]                            # 빈 «metrics:» 는 null 이 되어 규격 오류다
@@ -339,7 +367,20 @@ if __name__ == "__main__":
                                                  "datatype": "Decimal", "synonyms": ["매출"]})
             save_metric("orders", "order_count", {"expression": "COUNT(DISTINCT order_id)",
                                                   "description": "주문 수", "datatype": "Integer"})
+            save_description("orders", {"description": "주문 1건이: 1행 # 이다"})       # 없던 설명
+            save_description("items", {"description": "처음\n설명"})
+            keep = f.read_text(encoding="utf-8")
+            save_description("items", {"description": "고친 설명"})                       # 있던 설명
+            assert f.read_text(encoding="utf-8") == keep.replace("처음 설명", "고친 설명")
+            for name, text in (("items", "  "), ("nope", "글")):
+                try:
+                    save_description(name, {"description": text})
+                    raise AssertionError("빈 설명이나 없는 데이터셋을 저장했다")
+                except ApiError:
+                    pass
             got = YAML(typ="safe").load(f.read_text(encoding="utf-8"))
+            assert [d["description"] for d in got["datasets"]] == ["주문 1건이: 1행 # 이다", "고친 설명"], got
+            assert [d["source"] for d in got["datasets"]] == ["orders", "items"], got
             oc = got["datasets"][0]["metrics"][0]
             assert oc["expression"]["sql"] == "COUNT(DISTINCT order_id)", oc
             assert oc["nonportable_extensions"][0]["data"] == {"status": "draft", "expected": {"total": 3}}, oc

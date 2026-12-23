@@ -2,7 +2,7 @@
 version: 2
 models:
   - name: fct_order_lines
-    description: 주문 상품 한 줄이 한 행인 매출 분석 기준 표.
+    description: 주문 상품 한 줄이 한 행인 매출 분석 기준 테이블.
     columns:
       - name: order_id
         description: 주문 ID

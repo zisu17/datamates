@@ -8,6 +8,33 @@ const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&am
 const ic = (n, cls) => `<svg class="ic ${cls||''}" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><use href="#i-${n}"/></svg>`;
 const ic14 = (n, cls) => `<svg class="ic ${cls||''}" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-${n}"/></svg>`;
 
+/* 서비스 아이콘(#svc-*)과 워드마크 — 머리줄 · 서비스 전환 · 홈 카드가 함께 쓴다 */
+const svcIcon = (id, px) => `<svg class="svc-i" width="${px}" height="${px}" viewBox="0 0 64 64" aria-hidden="true"><use href="#svc-${id}"/></svg>`;
+const wordmark = (cls) => `<span class="wm ${cls || ''}">datamates<b>.</b></span>`;
+
+/* 필터 칩 줄 — items 는 [값, 개수, 개수 색('err'|'warn'|없음)]. 여섯 서비스가 같은 것을 쓴다. */
+function fChips(label, items, cur, pick) {
+  const w = el(`<div class="chips" role="group" aria-label="${esc(label)}"></div>`);
+  items.forEach(([v, n, tone]) => {
+    const c = el(`<button class="chip ${v === cur ? 'on' : ''}" aria-pressed="${v === cur}">${esc(v)}${
+      n == null ? '' : `<span class="chip-c ${n && tone || ''}">${n}</span>`}</button>`);
+    c.onclick = () => pick(v);
+    w.appendChild(c);
+  });
+  return w;
+}
+/* 세그먼트 — 보기 방식·정렬처럼 하나만 고르는 자리. items 는 [값, 표시(HTML), 설명]. */
+function segCtl(label, items, cur, pick) {
+  const w = el(`<div class="seg" role="group" aria-label="${esc(label)}"></div>`);
+  items.forEach(([v, html, title]) => {
+    const c = el(`<button class="${v === cur ? 'on' : ''}" aria-pressed="${v === cur}" ${
+      title ? `title="${esc(title)}" aria-label="${esc(title)}"` : ''}>${html || esc(v)}</button>`);
+    c.onclick = () => pick(v);
+    w.appendChild(c);
+  });
+  return w;
+}
+
 /* ── 시각 표시 (공통) ──────────────────────────────────────────
    화면에 시각을 그리는 곳은 전부 이 함수를 쓴다. 형식은 하나다:
 
@@ -40,7 +67,7 @@ function fmtDT(v) {
 /* 화면 상단의 기준 시각. */
 function nowLabel() { return fmtDT(new Date()); }
 function toast(msg, kind) {
-  const t = el(`<div class="toast ${kind||''}">${ic(kind === 'err' ? 'xc' : kind === 'warn' ? 'alert' : 'checkc')}<span>${esc(msg)}</span></div>`);
+  const t = el(`<div class="toast ${kind||''}" role="status">${ic(kind === 'err' ? 'xc' : kind === 'warn' ? 'alert' : 'checkc')}<span>${esc(msg)}</span></div>`);
   $('#toasts').appendChild(t);
   setTimeout(() => { t.style.opacity = '0'; t.style.transition = 'opacity .25s'; setTimeout(() => t.remove(), 250); }, 2800);
 }
@@ -84,16 +111,15 @@ const MYTASKS = [];
 const CAPS = { menus: ['home', 'ingest', 'modeling', 'pipeline', 'quality', 'metadata', 'analytics'],
                canModel: true, canPipeEdit: true, admin: false, tech: true };
 
-/* 전역 네비게이션 순서 그대로다. 홈은 브랜드(Data Mates)가 맡으므로
-   메뉴 줄에는 나머지만 나온다. (수집·분석 모듈의 중복 삽입은 각자 guard 가 있거나 제거했다) */
+/* 서비스 순서 — 홈 카드와 서비스 전환 메뉴가 이 순서로 그린다. */
 const MENUS = [
   { id:'home', label:'홈', icon:'home' },
   { id:'ingest', label:'데이터 수집', icon:'down' },
   { id:'modeling', label:'데이터 모델', icon:'model' },
   { id:'pipeline', label:'데이터 파이프라인', icon:'pipe' },
   { id:'quality', label:'데이터 품질', icon:'shield' },
-  { id:'metadata', label:'메타 관리', icon:'book' },
   { id:'analytics', label:'데이터 분석', icon:'chart' },
+  { id:'metadata', label:'메타 관리', icon:'book' },
 ];
 
 const S = {
@@ -105,7 +131,7 @@ const S = {
   nodes:[], edges:[], sel:null, view:'canvas', dockTab:'preview', dockMin:false,
   runLog:[], runResult:null, testResult:null, dirty:false,
   sideOpen:true,
-  leftOpen:true, rightOpen:true, leftW:264, rightW:322, dockH:224, zoom:1,
+  leftOpen:true, rightOpen:true, leftW:248, rightW:322, dockH:224, zoom:1,
   catalogSel:null, pipeSel:null, qOpen:{}, savedHint:false,
 };
 /* 화면 폭 단계 — nar(<1180) 은 헤더 축약, xnar(<1040) 은 사이드바 아이콘 + 상세 오버레이 */

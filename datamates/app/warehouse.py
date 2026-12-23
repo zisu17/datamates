@@ -159,7 +159,7 @@ def preview(phys: str, limit: int = 20) -> dict[str, Any]:
     except Exception as e:      # noqa: BLE001
         raise ApiError(
             "UPSTREAM_UNAVAILABLE",
-            f"{phys} 를 읽지 못했습니다. 아직 한 번도 생성되지 않았을 수 있습니다.",
+            f"{phys} 를 불러오지 못했습니다. 생성되지 않은 테이블일 수 있습니다.",
             {"error": str(e)[:400]}, status=503) from e
     return {**out, "totalRows": len(out["rows"]), "phys": phys, "engine": "databricks"}
 

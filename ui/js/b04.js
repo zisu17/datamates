@@ -6,14 +6,14 @@
 let NEWN = 0;
 function openNewModel() {
   seedCanvas();
-  if (!R().canModel) { toast('이 역할에서는 데이터 모델을 만들 수 없습니다.', 'warn'); return; }
+  if (!R().canModel) { toast('이 역할에서는 데이터 모델을 생성할 수 없습니다.', 'warn'); return; }
   /* DATA MART 는 입력 후보에서 뺀다. 마트는 «분석으로 내보내는 최종 결과» 라
      다른 모델이 이어 쓰지 못한다(서버도 ref() 를 거절한다). 목록에 두고 저장할
      때 거절하면, 사용자는 폼을 다 채운 뒤에야 안 된다는 것을 알게 된다. */
   const pool = S.nodes.map(n => n.ref).filter(d => d && !d.isMart);
   if (!pool.length) {
-    toast('입력으로 쓸 SOURCE 나 데이터 모델을 관계도에 먼저 올려 주세요. '
-        + '(DATA MART 는 다른 모델의 입력으로 쓸 수 없습니다)', 'warn');
+    toast('입력으로 사용할 SOURCE 나 데이터 모델을 관계도에 먼저 추가해 주세요. '
+        + '(DATA MART 는 다른 모델의 입력으로 사용할 수 없습니다)', 'warn');
     return;
   }
   const cfg = { mode: 'form', base: pool[pool.length - 1].id, cols: [], filter: '', join: '', joinOn: '',
@@ -21,13 +21,12 @@ function openNewModel() {
   const b0 = byId(cfg.base); cfg.cols = b0.cols.slice(0, 3).map(c => c[0]);
 
   const h = `<div class="modal-h"><span class="modal-t">데이터 모델 추가</span>
-      <span class="t12 fnt">새로 만들 데이터를 정의합니다</span>
       <button class="iconbtn sp" data-close>${ic('x')}</button></div>
     <div class="tabs" style="padding:0 18px">
-      <button class="tab on" data-nm="form">${ic14('table')}화면에서 만들기</button>
-      <button class="tab" data-nm="sql">${ic14('code')}SQL로 만들기</button></div>
+      <button class="tab on" data-nm="form">화면 설정</button>
+      <button class="tab" data-nm="sql">SQL 작성</button></div>
     <div class="modal-b" id="nmBody"></div>
-    <div class="modal-f"><span class="t12 fnt" id="nmHint">SQL은 입력한 설정에 따라 자동으로 만들어집니다.</span>
+    <div class="modal-f"><span class="t12 fnt" id="nmHint">SQL은 입력한 설정에 따라 자동으로 생성됩니다.</span>
       <button class="btn sp" data-close>취소</button>
       <button class="btn pri" id="nmOk">${ic14('plus')}캔버스에 추가</button></div>`;
   const { m, close } = modal(h);
@@ -38,8 +37,8 @@ function openNewModel() {
     if (cfg.mode === 'form') body.appendChild(formMode(cfg, paint, pool));
     else body.appendChild(sqlMode(cfg));
     $('#nmHint', m).textContent = cfg.mode === 'form'
-      ? 'SQL은 입력한 설정에 따라 자동으로 만들어집니다.'
-      : 'ref() 로 부른 데이터는 캔버스에 연결선으로 자동 표시됩니다.';
+      ? 'SQL은 입력한 설정에 따라 자동으로 생성됩니다.'
+      : 'ref() 로 참조한 데이터는 캔버스에 연결선으로 자동 표시됩니다.';
   };
   $$('[data-nm]', m).forEach(b => b.onclick = () => {
     cfg.mode = b.dataset.nm;
@@ -65,13 +64,13 @@ function openNewModel() {
       sql = $('#nmSql', body).value;
       if (!name) { toast('데이터 모델 이름을 입력해 주세요.', 'warn'); return; }
       ups = parseRefs(sql);
-      if (!ups.length) { toast('SQL 안에서 ref() 로 부른 데이터를 찾지 못했습니다.', 'warn'); return; }
+      if (!ups.length) { toast('SQL 안에서 ref() 로 참조한 데이터를 찾지 못했습니다.', 'warn'); return; }
     }
     /* 마트를 입력으로 부르면 서버가 거절한다(MART_AS_INPUT). 저장을 눌러 배우게
        하지 않고 여기서 먼저 막는다 — 서버 규칙과 같은 문장으로. */
     const martUps = ups.filter(id => (byId(id) || {}).isMart);
     if (martUps.length) {
-      toast(`${martUps.join(', ')} 은(는) DATA MART 라 다른 모델의 입력으로 쓸 수 없습니다. `
+      toast(`${martUps.join(', ')} 은(는) DATA MART 라 다른 모델의 입력으로 사용할 수 없습니다. `
           + '그 마트의 입력 모델을 참조하거나, 먼저 DATA MART 지정을 해제해 주세요.', 'warn');
       return;
     }
@@ -89,7 +88,7 @@ function formMode(cfg, paint, pool) {
   const L = el(`<div class="frm"></div>`);
   L.appendChild(el(`<div class="fr"><span class="fr-l">기준 데이터</span>
     <select class="inp" id="fBase">${pool.map(d => `<option value="${d.id}" ${d.id === cfg.base ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select>
-    <span class="fr-h">새로 만들 데이터의 출발점이 되는 데이터입니다. SOURCE 와 DATA MODEL 만 고를 수 있습니다 — DATA MART 는 최종 모델이라 입력이 될 수 없습니다.</span></div>`));
+    <span class="fr-h">SOURCE 또는 DATA MODEL 을 선택하세요. DATA MART 는 입력으로 사용할 수 없습니다.</span></div>`));
   /* 컬럼은 칩이 아니라 목록으로 둔다. 칩은 이름이 길거나 개수가 많아지면 줄바꿈이
      들쭉날쭉해 무엇이 켜져 있는지 한눈에 안 들어온다. 목록은 한 줄에 하나씩이라
      체크 상태·컬럼명·타입이 세로로 정렬돼 훑기 쉽다. */
@@ -112,7 +111,7 @@ function formMode(cfg, paint, pool) {
         <span class="t12 fnt" id="fColN" style="flex:none">${cfg.cols.length} / ${base.cols.length}</span></div>
       <div id="fCols" style="max-height:198px;overflow:auto;padding:3px 10px 5px">
         ${base.cols.map(colRow).join('')}</div></div>
-    <span class="fr-h">체크한 컬럼만 새 데이터에 들어갑니다.</span></div>`));
+    <span class="fr-h">선택한 컬럼만 결과에 포함됩니다.</span></div>`));
   L.appendChild(el(`<div class="fr"><span class="fr-l">필터 조건 <span class="fr-h">(선택)</span></span>
     <input class="inp mono" id="fFilter" placeholder="예) examination_date >= '2026-01-01'" value="${esc(cfg.filter)}"></div>`));
   L.appendChild(el(`<div class="fr"><span class="fr-l">연결할 데이터 <span class="fr-h">(선택)</span></span>
@@ -126,8 +125,8 @@ function formMode(cfg, paint, pool) {
       return `<button class="pk ${cfg.group.includes(c) ? 'on' : ''}" data-g="${c}">${esc(cc[1])}</button>`; }).join('') || '<span class="t12 fnt">먼저 컬럼을 선택하세요.</span>'}</div></div>`));
   R2.appendChild(el(`<div class="fr"><span class="fr-l">집계 방식</span>
     <select class="inp" id="fAgg">
-      <option value="">집계 안 함 (그대로 조회)</option>
-      <option value="count" ${cfg.agg === 'count' ? 'selected' : ''}>건수 세기</option>
+      <option value="">집계 안 함 (원본 조회)</option>
+      <option value="count" ${cfg.agg === 'count' ? 'selected' : ''}>건수</option>
       <option value="sum" ${cfg.agg === 'sum' ? 'selected' : ''}>합계</option>
       <option value="avg" ${cfg.agg === 'avg' ? 'selected' : ''}>평균</option>
     </select></div>`));
@@ -138,12 +137,12 @@ function formMode(cfg, paint, pool) {
     <input class="inp" id="nmName" placeholder="예) 유형별 일별 건수" value="${esc(cfg.name)}"></div>`));
   R2.appendChild(el(`<div class="fr"><span class="fr-l">저장 이름 <span class="fr-h">실제 테이블명</span></span>
     <input class="inp mono" id="nmPhys" value="${esc(cfg.phys || 'marts.agg_custom_' + (NEWN + 1))}"></div>`));
-  R2.appendChild(el(`<div class="fr"><span class="fr-l">만들어질 SQL</span>
-    <div class="code" id="fSql" style="max-height:190px">${hlSQL(genSQL(cfg))}</div>
+  R2.appendChild(el(`<div class="fr"><span class="fr-l">생성 SQL</span>
+    <div class="code light" id="fSql" style="max-height:190px">${esc(genSQL(cfg))}</div>
     <span class="fr-h">저장하면 이 SQL이 데이터 모델로 등록됩니다.</span></div>`));
   w.appendChild(L); w.appendChild(R2);
 
-  const sync = () => { $('#fSql', w).innerHTML = hlSQL(genSQL(cfg)); };
+  const sync = () => { $('#fSql', w).textContent = genSQL(cfg); };
   $('#fBase', w).onchange = (e) => { cfg.base = e.target.value; const nb = byId(cfg.base);
     cfg.cols = nb.cols.slice(0, 3).map(c => c[0]); cfg.group = []; cfg.aggCol = '';
     cfg.colScroll = 0;      // 다른 데이터의 컬럼 목록이니 스크롤도 처음부터
@@ -238,7 +237,7 @@ group by
     examination_date,
     examination_code`;
   const w = el(`<div class="frm">
-    <div class="note info">${ic('info')}<span>SQL 안에서 <b class="mono">ref('데이터모델')</b> 또는 <b class="mono">source('스키마','테이블')</b> 로 다른 데이터를 부르면,
+    <div class="note info">${ic('info')}<span>SQL 안에서 <b class="mono">ref('데이터모델')</b> 또는 <b class="mono">source('스키마','테이블')</b> 로 다른 데이터를 참조하면,
       캔버스에 연결선이 자동으로 그려지고 실행 순서도 그에 맞춰 정해집니다.</span></div>
     <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px">
       <div class="fr"><span class="fr-l">데이터 모델 이름</span><input class="inp" id="nmSName" placeholder="예) 일별 집계"></div>
@@ -257,7 +256,7 @@ group by
   </div>`);
   const upd = () => {
     const refs = parseRefs($('#nmSql', w).value);
-    $('#nmRefs', w).textContent = refs.length ? refs.map(r => byId(r).name).join(', ') : '아직 없음';
+    $('#nmRefs', w).textContent = refs.length ? refs.map(r => byId(r).name).join(', ') : '없음';
   };
   $('#nmSql', w).oninput = upd; upd();
   return w;
@@ -287,8 +286,8 @@ function buildModel({ name, phys, sql, ups, cfg }) {
     prev = [['2026-08-04', 'L3021', '1,204'], ['2026-08-04', 'L1102', '942'], ['2026-08-03', 'L3021', '1,188']];
   }
   const d = { id, name, phys: phys || ('marts.agg_custom_' + NEWN), layer: '분석용', kind: 'model',
-    desc: `${cfg && cfg.mode === 'form' ? '화면 설정으로' : 'SQL로'} 만든 데이터 모델입니다.`,
-    owner: '', team: '', updated: '방금 전', freq: '아직 예약 없음', rows: '—',
+    desc: `${cfg && cfg.mode === 'form' ? '화면 설정으로' : 'SQL로'} 생성한 데이터 모델입니다.`,
+    owner: '', team: '', updated: '방금 전', freq: '예약 없음', rows: '—',
     quality: 'ok', certified: false, usable: true, mat: 'Table', tags: ['새 모델'],
     up: ups.slice(), cols, prev, sql, made: cfg && cfg.mode === 'form' ? '화면 설정으로 생성' : 'SQL 직접 작성' };
   D.push(d);

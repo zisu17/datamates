@@ -42,7 +42,7 @@ class DbtError(RuntimeError):
 def check_name(name: str) -> None:
     if not NAME_RE.match(name):
         raise ValueError(
-            "모델 이름은 영소문자로 시작하고 영소문자·숫자·밑줄만 쓸 수 있습니다 (2~63자).")
+            "모델 이름은 영소문자로 시작하고 영소문자·숫자·밑줄만 사용할 수 있습니다 (2~63자).")
 
 
 # ---------------------------------------------------------------- dbt 실행
@@ -228,10 +228,10 @@ def delete_model(model_id: str) -> dict[str, Any]:
     if not e:
         raise KeyError(model_id)
     if e["kind"] == "source":
-        raise ValueError("SOURCE 는 이 API 로 지우지 않습니다. seed/source 정의를 직접 수정하세요.")
+        raise ValueError("SOURCE 는 이 API 로 삭제할 수 없습니다. seed/source 정의를 직접 수정하세요.")
     if e["downstream"]:
         raise ValueError(
-            f"{model_id} 을(를) 쓰는 모델이 {len(e['downstream'])}개 있습니다: "
+            f"{model_id} 을(를) 사용하는 모델이 {len(e['downstream'])}개 있습니다: "
             f"{', '.join(e['downstream'])}. 먼저 정리해 주세요.")
 
     touched: list[str] = []
@@ -296,7 +296,7 @@ def add_test(model_id: str, col: str, qtype: str, severity: str,
     spec = TEST_SPEC.get(qtype)
     if not spec:
         raise ValueError(
-            f"{qtype} 유형은 아직 화면에서 만들 수 없습니다. "
+            f"{qtype} 유형은 화면에서 생성할 수 없습니다. "
             "최신성은 source 설정, 사용자 정의 SQL 은 tests/ 폴더의 파일로 관리합니다.")
     e = manifest.get(model_id)
     if not e:
