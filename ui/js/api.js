@@ -12,7 +12,7 @@
 
   async function api(path, opts) {
     const res = await fetch(BASE + path, Object.assign({
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(CATALOG && { 'X-Catalog': CATALOG }) },
     }, opts || {}));
     const text = await res.text();
     let body = null;
@@ -119,7 +119,21 @@
     PF.data = null;                           // 파이프라인 흐름 DAG 캐시
     LIN.data = null;                          // 데이터 계보 캐시
 
-    const b = await api('/bootstrap');
+    const b = await api('/bootstrap').catch(e => {
+      if (e.code !== 'CATALOG_NOT_FOUND') throw e;      // 없어진 데이터셋을 기억하고 있었다 — 기본으로 다시 연다
+      localStorage.setItem('datamates.catalog', '');
+      location.replace(location.pathname + location.hash);
+      return new Promise(() => {});
+    });
+    TENANTS = b.tenants || [];
+    if (!CATALOG && TENANTS.length > 1) {
+      /* 데이터셋을 처음 나눠 여는 날 — 그전의 폴더 설정은 기본 데이터셋의 것이다 */
+      const old = localStorage.getItem(TREE_KEY), key = TREE_KEY + ':' + b.catalog;
+      if (old && !localStorage.getItem(key)) localStorage.setItem(key, old);
+      openCatalog(b.catalog, location.hash);
+      return new Promise(() => {});
+    }
+    CATALOG = CATALOG || b.catalog || '';
 
     D.splice(0, D.length, ...b.items.map(toEntry));
     PIPES.splice(0, PIPES.length, ...b.pipelines.map(toPipe));
@@ -205,6 +219,13 @@
 
     if (!NOTIS.length) NOTIS.push({ t: '문제가 보고된 항목이 없습니다.',
                                     d: '최근 실행 기준', k: 'ok', go: ['pipeline', null] });
+    /* 지표 정의가 읽는 컬럼이 테이블에 없으면 알린다. 그대로 두면 그 지표가 계산되지 않는다. */
+    api('/semantic/drift').then(dr => {
+      if (!dr.missing.length) return;
+      NOTIS.unshift({ t: '지표 정의와 테이블 불일치', k: 'warn', go: ['metadata'],
+        d: `없는 컬럼 ${dr.missing.length}개 · ${dr.missing.slice(0, 2).map(x => `${x.table}.${x.column}`).join(', ')}` });
+      render();
+    }).catch(() => {});
     if (!MYTASKS.length) MYTASKS.push({ t: '처리할 작업이 없습니다.',
                                         d: '품질 규칙 모두 통과', k: 'ok', go: ['quality', null] });
   }
@@ -213,7 +234,7 @@
   function restoreFolders() {
     let raw = null;
     try {
-      raw = JSON.parse(localStorage.getItem('datamates.catalog.tree.v1') || 'null');
+      raw = JSON.parse(localStorage.getItem(TREE_KEY) || 'null');
     } catch (e) { /* 개인 설정이 깨져도 카탈로그는 떠야 한다 */ }
 
     if (!raw || !Array.isArray(raw.folders)) {
@@ -833,27 +854,17 @@
 
     /* ---------------------------------------------------------- 시작 */
 
-  /* 부팅·오류 화면. 로고 규정의 **세로 조합**을 쓴다 — 가운데 정렬된 한 덩어리라
-     심볼이 워드마크 위에 오는 쪽이 맞고, 규정도 «폭이 좁은 영역, 정방형 배치» 를
-     세로 조합의 용도로 든다. 치수는 규정값(심볼 52 · 워드마크 22/26 · 간격 10).
-
-     아래 여백 28px 은 규정의 «사방 여백은 심볼 높이의 0.5배 이상»(52 × 0.5 = 26)에서
-     왔다 — 안내문이 그 안으로 들어오면 로고의 보호 영역을 침범한다.
+  /* 부팅·오류 화면. 홈과 같은 로고(app.css .home-t)를 써서, 켜질 때 로고가 바뀌어 보이지 않게 한다.
 
      #dm-mark 는 index.html 의 #app **밖**에 있는 스프라이트라, 여기서 app.innerHTML 을
      통째로 갈아치워도 참조가 살아 있다. */
   function splash(msg, kind) {
     const app = document.getElementById('app');
     if (!app) return;
-    app.innerHTML = `<div style="height:100vh;display:grid;place-items:center;text-align:center;padding:24px">
+    app.innerHTML = `<div style="width:100%;height:100vh;background:#F1F3F7;display:grid;place-items:center;text-align:center;padding:24px">
       <div style="max-width:520px">
-        <div style="display:flex;flex-direction:column;align-items:center;gap:10px;
-             color:var(--w-text);margin-bottom:28px">
-          <svg width="52" height="52" viewBox="0 0 64 64" style="display:block" aria-hidden="true"><use href="#dm-mark"/></svg>
-          <div style="font-size:22px;line-height:26px">
-            <span style="font-weight:860;letter-spacing:-0.3px">DATA</span><span style="font-weight:400"> MATES</span>
-          </div>
-        </div>
+        <h1 class="home-t" style="justify-content:center;margin-bottom:28px"><svg width="46" height="46" viewBox="0 0 64 64"
+          aria-hidden="true"><use href="#dm-mark"/></svg>${wordmark()}</h1>
         <div style="font-size:var(--fs-body);color:${kind === 'err' ? 'var(--w-danger)' : 'var(--w-text-2)'};line-height:1.7;white-space:pre-line">${msg}</div>
       </div></div>`;
   }
@@ -892,27 +903,6 @@
 
 
 
-  const HOME = { data: null, loading: false, error: null };
-
-  async function loadHome(force) {
-    if (HOME.loading || (HOME.data && !force)) return HOME.data;
-
-    await new Promise(r => setTimeout(r, 0));
-    if (!force && S.page !== 'home') return HOME.data;
-    if (HOME.loading || (HOME.data && !force)) return HOME.data;
-    HOME.loading = true;
-    try {
-
-      HOME.data = await api('/home/summary');
-      HOME.error = null;
-    } catch (e) {
-      HOME.error = e.message;
-    } finally {
-      HOME.loading = false;
-    }
-    render();
-    return HOME.data;
-  }
 
   /* 품질 대시보드의 최근 7일 품질 점수 */
 
@@ -1015,8 +1005,6 @@
     const st = await _refreshRunV44(pp, quiet);
     if (st === 'success' || st === 'failed') {
       HIST.data = null; HIST.pipe = null;
-      // 홈의 적재 행 수·빌드 시간·최근 실행이 전부 방금 실행으로 바뀐다.
-      HOME.data = null;
     }
     return st;
   };
@@ -1182,21 +1170,9 @@
   /* 모델(또는 컬럼) 하나 고르기 — 맵과 카탈로그가 함께 쓴다 */
   function linPick(id, col) {
     S.sel = id; S.linSel = { id, col };
+    cvForget('__linScroll');      // 이미 고른 모델을 다시 골라도 가운데로 온다
     S.pSel = (byId(id) || {}).kind === 'model' ? [id] : [];
     render();
-  }
-  /* 새로 고른 것이 가려져 있으면 보이는 곳까지 옮긴다 — 상세가 열리면 맵이 낮아지고,
-     카탈로그나 주소로 고른 모델은 처음부터 화면 밖일 수 있다. render 뒤에 부른다. */
-  let linSeen = null;
-  function linReveal() {
-    const col = S.linSel && S.linSel.id === S.sel && S.linSel.col, key = S.sel && LK(S.sel, col);
-    if (key === linSeen) return;
-    const at = S.sel && $(`.lin-node[data-lid="${CSS.escape(S.sel)}"]` + (col ? ' .lin-r.sel' : ' .lin-h'));
-    if (S.sel && !at) return;             // 아직 불러오는 중이거나 맵에서 뺀 모델
-    linSeen = key;
-    if (!at) return;
-    at.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    $('#erdWrap').cv.keep();              // scroll 이벤트는 한 박자 늦다 — 바로 이어지는 render 가 되돌리지 않게 적어 둔다
   }
   function linClear() {
     S.sel = S.linSel = null; S.pSel = []; S.linFocus = false;
@@ -1347,6 +1323,12 @@
 
     /* 처음부터 화면에 맞추지 않는다 — 모델이 늘수록 처음 보는 화면이 작아진다. 전체를 보려면 「화면에 맞추기」다. */
     wireCanvas({ host: holder, wrap: $('#erdWrap', holder), w, h, zoom: 'erdZoom', pos: '__linScroll',
+      /* 고른 모델은 가운데로, 컬럼은 가려졌을 때만. 여럿을 고르는 중에는 따라가지 않는다 */
+      sel: () => {
+        const one = S.sel && (S.pSel || []).length < 2, col = one && S.linSel && S.linSel.id === S.sel && S.linSel.col;
+        const node = one && $(`.lin-node[data-lid="${CSS.escape(S.sel)}"]`, holder);
+        return { ctx: 'map', key: one ? LK(S.sel, col) : null, el: node && ((col && $('.lin-r.sel', node)) || node), near: !!col };
+      },
       onBlank: () => { if (S.sel || (S.pSel || []).length) linClear(); } });
     return holder;
   }
@@ -2135,23 +2117,23 @@
         <h2 class="dk-name">${esc(d.name)}</h2>
         <span class="dk-grp" style="color:${grpColor(d)}">${esc(grpOf(d))}</span>
         <button class="dk-phys" id="dkCopy" title="저장 위치 복사">
-          <span class="mono">${esc(d.phys)}</span>${ic14('doc', 'fnt')}</button>
+          <span class="mono">${esc(fullPhys(d))}</span>${ic14('doc', 'fnt')}</button>
         <span class="dk-title-act" id="dkAct"></span>
       </div>
       <div class="dk-desc" id="dkDescBox"></div></div>`);
 
-    /* 설명 — 보기만 한다. 모델의 뜻(설명·지표)을 적는 곳은 메타 관리 하나다(b58). */
+    /* 설명 — 보기만 한다. 모델의 뜻(설명·지표)을 적는 곳은 메타데이터 관리 하나다(b58). */
     const db = $('#dkDescBox', box), desc = isModel ? metaDesc(d) : { text: d.desc };
     const wait = isModel && !d.desc && !META.graph;
     db.appendChild(el(`<p class="dk-desc-ro" title="${esc(desc.text || '')}">${esc(desc.text || (wait ? '설명을 불러오는 중…' : isModel && META.graph.error ? '설명을 불러오지 못했습니다.' : '설명이 없습니다.'))}</p>`));
     if (desc.draft) db.appendChild(el('<span class="bdg wait" title="승인 전 설명">승인 대기</span>'));
     if (isModel && R().canModel && META.graph && !META.graph.error) {
-      db.appendChild(qBtn('설명 편집', 'ghost', () => metaOpenDesc(d), { size: 'sm', icon: 'pen', title: '메타 관리에서 편집' }));
+      db.appendChild(qBtn('설명 편집', 'ghost', () => metaOpenDesc(d), { size: 'sm', icon: 'pen', title: '메타데이터 관리에서 편집' }));
     }
 
     /* 저장 위치 복사 — 쿼리 창에 붙여 넣으려고 매번 손으로 옮겨 적던 값이다. */
     $('#dkCopy', box).onclick = () => {
-      navigator.clipboard.writeText(d.phys)
+      navigator.clipboard.writeText(fullPhys(d))
         .then(() => toast('저장 위치를 복사했습니다.'))
         .catch(() => toast('복사하지 못했습니다.', 'err'));
     };
@@ -2170,7 +2152,7 @@
 
   /* 이 모델에 연결된 지표 — 게시된 시맨틱 정의(META, b58)에서 읽는 컬럼으로 찾는다.
      SOURCE 는 지표가 읽는 컬럼의 원천(upstream)으로 찾는다. COUNT(*) 처럼 읽는 컬럼이
-     없는 지표는 그 지표가 놓인 테이블로 찾는다. 고치는 곳은 메타 관리 하나다. */
+     없는 지표는 그 지표가 놓인 테이블로 찾는다. 고치는 곳은 메타데이터 관리 하나다. */
   function dkMetrics(d) {
     const g = META.graph;
     const card = el(`<section class="dk-card dk-sql"><div class="dk-card-h"><span>지표</span><span class="t12 mut"></span></div></section>`);
@@ -2196,7 +2178,7 @@
       const box = el(`<details class="dk-mg" ${i === 0 ? 'open' : ''}><summary>${ic14('chev')}<b class="mono">${esc(ds.name)}</b>
         <span>${['조인 지표', '하위 모델 지표', '모델 지표'][near]} ${ms.length}개</span></summary></details>`);
       ms.forEach(([m, cols]) => {
-        const row = el(`<div class="dk-m"><div class="row g8"><button class="mono trunc" title="메타 관리에서 열기">${esc(m.name)}</button>${metaStatus(m.status)}</div>
+        const row = el(`<div class="dk-m"><div class="row g8"><button class="mono trunc" title="메타데이터 관리에서 열기">${esc(m.name)}</button>${metaStatus(m.status)}</div>
           <p>${esc(m.description || '설명이 없습니다.')}</p>
           <pre>${esc(m.expression || '')}</pre>
           <span class="t12 mut">${cols.length ? `참조 컬럼 <span class="mono">${[...new Set(cols)].map(esc).join(', ')}</span>` : '행 수 집계'}</span></div>`);
@@ -2244,7 +2226,7 @@
       const box = el(`<div class="dk-info">
           <section class="pl-kv">
             <div class="pl-kv-h">속성</div>
-            ${[['저장 위치', `<span class="mono t12">${esc(d.phys)}</span>`], ['가공 단계', esc(d.layer)],
+            ${[['저장 위치', `<span class="mono t12">${esc(fullPhys(d))}</span>`], ['가공 단계', esc(d.layer)],
                ['생성 방식', mat + (d.mat === '—' ? '' : ` (${esc(d.mat.toLowerCase())})`)], ['컬럼', `${d.cols.length}개`]]
               .map(([k, v]) => `<div class="pl-kv-r"><span class="pl-kv-k">${k}</span><span class="pl-kv-v">${v}</span></div>`).join('')}
           </section>
@@ -2930,7 +2912,7 @@
   /* api() 는 Content-Type 을 JSON 으로 고정한다. multipart 는 브라우저가
      경계 문자열까지 붙여야 해서 헤더를 아예 주면 안 된다. */
   async function apiForm(path, form, signal) {
-    const res = await fetch(BASE + path, { method: 'POST', body: form, signal });
+    const res = await fetch(BASE + path, { method: 'POST', body: form, signal, headers: CATALOG ? { 'X-Catalog': CATALOG } : {} });
     const text = await res.text();
     let body = null;
     try { body = text ? JSON.parse(text) : null; } catch (e) { body = text; }
@@ -3898,10 +3880,15 @@
            `API 주소: ${BASE}\n` +
            `서버를 켜려면 프로젝트 루트에서 ./datamates/run.sh 를 실행하세요.`, 'err');
     console.error(e);
+    if (CATALOG && e.status) {      // 서버는 켜져 있고 이 데이터셋만 못 읽는다 — 갇히지 않게 기본 데이터셋으로 나갈 길을 둔다
+      const b = qBtn('기본 데이터셋 열기', 'secondary', () => { localStorage.setItem('datamates.catalog', ''); location.href = location.pathname; });
+      b.style.marginTop = '20px';
+      $('#app').firstElementChild.firstElementChild.appendChild(b);
+    }
   });
 
   /* 콘솔에서 쓸 수 있게 열어 둔다.
      openPipeTab 은 주소(해시) 라우팅이 «그 파이프라인 탭을 열어라» 를 되살릴 때 쓴다 —
      탭 목록에 넣고 선택까지 하는 규칙이 여기 하나뿐이라 밖에서도 이것을 부른다. */
   window.DM = { api, boot, refreshRun, BASE, ORIGIN, HIST, loadHistory,
-                HOME, loadHome, openPipeTab };
+                openPipeTab };

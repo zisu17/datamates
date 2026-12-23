@@ -1,202 +1,207 @@
-"""경로·접속 설정.
+"""경로 설정 — 이 컴퓨터 한 대에서 전부 돈다.
 
 dbt 프로젝트 파일이 단일 진실 원천(SSoT)이므로, 이 모듈이 잡는 경로가 곧
-플랫폼이 다루는 세계의 경계다. 메타스토어(Postgres)는 dbt 가 모르는 것만 담는다
-— 파이프라인·수집 커넥터·폴더·마트 지정·변경 이력·비즈니스 시멘틱 정의.
-
-Postgres 인스턴스 하나가 데이터베이스를 나눠 쓴다:
-  datamates  메타스토어        airflow   Airflow 메타DB
-
-웨어하우스는 Databricks 다. 데이터는 Delta 테이블, 물리 메타데이터는 Unity Catalog 에
-있고, 이 서버는 SQL 창고(warehouse)를 거쳐서만 읽고 쓴다(warehouse.py · ingest.py).
+플랫폼이 다루는 세계의 경계다. 메타스토어(SQLite)는 dbt 가 모르는 것만 담는다
+— 파이프라인·수집 커넥터·폴더·마트 지정·변경 이력·실행 이력·대시보드.
 
 경로는 두 뿌리로 갈린다.
-  PROJECT_DIR  저장소 루트. 플랫폼이 소유하는 것 — 화면·DAG·메타스토어·venv.
-  DBT_DIR      dbt 프로젝트. dbt 가 소유하는 것 — 모델·프로필·산출물.
+  PROJECT_DIR  프로그램. 화면과 서버 코드. 맥 앱에서는 앱 꾸러미 안이라 읽기만 한다.
+  DATA_DIR     사용자의 것. 맥 앱은 ~/Library/Application Support/DataMates 를 준다.
+
+**데이터셋(테넌트) 하나가 폴더 하나다.** 기본 데이터셋은 DATA_DIR 자체이고, 나머지는 DATA_DIR/datasets/<이름>/ 이다.
+어느 쪽이든 안의 모양이 같다.
+                 datamates.db   메타스토어
+                 warehouse/     창고(DuckLake) — catalog.db 와 Parquet 파일
+                 project/       dbt 프로젝트. datamates.yml 에 데이터셋 이름을 적는다
+                 semantic/      지표 정의
+                 runs/ · logs/  실행 산출물과 로그
+요청은 X-Catalog 머리말로 데이터셋을 고른다(main.py). 데이터셋마다 달라지는 값(DBT_DIR · DB_PATH …)은 상수가 아니라
+부를 때 정해지므로 `from .config import DBT_DIR` 로 가져오지 말고 `config.DBT_DIR` 로 읽는다(tests/test_tenants.py 가 본다).
 manifest 가 돌려주는 경로(`models/...`)는 전부 DBT_DIR 기준이고,
 dbt 서브프로세스도 DBT_DIR 에서 돌려야 dbt_project.yml 을 찾는다.
-
-DBT_DIR은 저장소 밖의 경로도 사용할 수 있다. `DBT_PROJECT_DIR`을 지정하지 않으면
-저장소 안의 dbt/를 사용한다.
 """
 
 from __future__ import annotations
 
-import json
+import contextvars
 import os
+import re
+import sys
+from contextlib import contextmanager
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import Any, Iterator
+
+# pyarrow 가 기본으로 쓰는 메모리 관리(mimalloc)는 이 앱에서 죽는다 — 수집 실행마다 새 스레드를 쓰는데, 두 번째 실행의
+# 스레드가 첫 할당에서 SIGSEGV 로 끝난다(macOS 27 · pyarrow 25, mi_thread_init). pyarrow 를 불러오기 전에 정해야 한다.
+os.environ.setdefault("ARROW_DEFAULT_MEMORY_POOL", "system")
 
 # datamates/app/config.py → datamates/ → 저장소 루트
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 
-# dbt 프로젝트 위치. 저장소 밖을 가리켜도 된다 (위 머리말 참고).
-DBT_DIR = Path(os.environ.get("DBT_PROJECT_DIR") or (PROJECT_DIR / "dbt")).expanduser().resolve()
+DATA_DIR = Path(os.environ.get("DATAMATES_HOME") or (PROJECT_DIR / ".datamates")).expanduser().resolve()
 
-MODELS_DIR = DBT_DIR / "models"
-TARGET_DIR = DBT_DIR / "target"
-PROFILES_DIR = DBT_DIR / "profiles"
+# dbt 와 지표 계산기(t2s)를 돌릴 파이썬. 맥 앱의 실행 파일은 파이썬이 아니라서
+# (desktop/launcher.c) 꾸러미 안의 파이썬을 따로 알려 준다.
+PYTHON = os.environ.get("DATAMATES_PYTHON") or sys.executable
+DBT_CMD = [PYTHON, "-c", "from dbt.cli.main import cli; cli()"]
+T2S_CMD = [PYTHON, "-m", "t2s.cli"]
 
-DAGS_DIR = PROJECT_DIR / "dags"
+# ── 창고 ────────────────────────────────────────────────────────
+#
+# DuckLake: 데이터는 Parquet 파일, 목록은 SQLite 파일(catalog.db). DuckDB 파일 하나로 두지
+# 않는 이유는 dbt 가 별도 프로세스이기 때문이다 — DuckDB 파일은 한 프로세스만 쓸 수 있어서,
+# 빌드하는 동안 화면이 아무것도 못 읽는다. SQLite 목록은 여러 프로세스가 함께 붙는다.
+# 창고를 붙이는 이름. dbt 프로필의 attach 별칭과 같아야 한다. 창고마다 연결이 따로라 이름은 하나로 둔다.
+LAKE = "lake"
+# 확장(ducklake · sqlite) 파일이 있는 곳. 앱에 함께 담아 인터넷 없이 켜진다.
+DUCKDB_EXT_DIR = Path(os.environ.get("DATAMATES_DUCKDB_EXT") or (PROJECT_DIR / ".build" / "duckdb_ext"))
 
-# dbt 실행 파일. 호스트에서는 저장소의 .venv 를 쓴다.
-# 컨테이너에서는 이 값을 이미지 안의 dbt venv(/opt/dbt-venv/bin/dbt)로 갈아 끼운다 —
-# 저장소를 통째로 마운트하므로 .venv 도 같이 들어오지만 그 안은 macOS 바이너리라
-# 리눅스 컨테이너에서 실행되지 않는다. 조용히 «dbt 를 못 찾는다»로 끝나지 않도록
-# 경로 자체를 환경변수로 분기한다.
-DBT_BIN = Path(os.environ.get("DATAMATES_DBT_BIN")
-               or PROJECT_DIR / ".venv" / "bin" / "dbt")
-
-MANIFEST_PATH = TARGET_DIR / "manifest.json"
-RUN_RESULTS_PATH = TARGET_DIR / "run_results.json"
-# `dbt docs generate` 가 만든다. 컬럼의 실제 물리 타입이 여기 있다 — 없어도 동작한다.
-CATALOG_PATH = TARGET_DIR / "catalog.json"
-
-# 실행 산출물(수집 로그 등). dbt 산출물과 섞이지 않도록 target/ 바깥에 둔다
-# (dbt clean 이 target/ 을 통째로 지운다).
-DATA_DIR = PROJECT_DIR / ".datamates"
-
-# 메타스토어는 Airflow 메타DB와 카탈로그가 사용하는 Postgres 인스턴스에 연결한다.
-# 서버는 호스트에서 도는데(datamates/run.sh) 컨테이너 안에서 돌릴 때도 있어서
-# 호스트 이름을 환경변수로 뺀다 — 컨테이너에서는 postgres, 호스트에서는 localhost.
-DATABASE_URL = os.environ.get(
-    "DATAMATES_DATABASE_URL",
-    "postgresql://{u}:{p}@{h}:{port}/datamates".format(
-        u=os.environ.get("POSTGRES_USER", "datamates"),
-        p=os.environ.get("POSTGRES_PASSWORD", "datamates"),
-        h=os.environ.get("POSTGRES_HOST", "localhost"),
-        port=os.environ.get("POSTGRES_PORT", "5432")))
+# 예약 실행과 화면의 시각이 쓰는 시간대.
+TIMEZONE = os.environ.get("DATAMATES_TIMEZONE", "Asia/Seoul")
 
 
+# ── 데이터셋(테넌트) = 카탈로그 ─────────────────────────────────
 
-def _project_name() -> str:
-    """dbt_project.yml 의 name. manifest 에서 우리 노드와 패키지(elementary 등)를 가르는 기준이다.
+@dataclass(frozen=True)
+class Tenant:
+    catalog: str          # 화면과 저장 위치에 쓰는 이름(카탈로그.스키마.테이블)
+    name: str             # 사람이 읽는 이름
+    home: Path
+    dbt_dir: Path
+    raw_schema: str
 
-    dbt 프로젝트는 저장소 밖에서 오므로 이름을 박아 두면 다른 프로젝트를 붙이는 순간
-    카탈로그가 통째로 빈다. 파일이 없으면 예전 기본값을 쓴다(파싱 전 화면이 죽지 않게).
+
+# 카탈로그 이름은 폴더 이름과 주소에, 스키마 이름은 SQL 에 들어간다. 그대로 써도 안전한 글자만 받는다.
+_CATALOG_RE = re.compile(r"^[a-z][a-z0-9_]{0,49}$")
+
+
+def _project_name(dbt_dir: Path) -> str:
+    """dbt_project.yml 의 name. manifest 에서 우리 노드와 패키지를 가르는 기준이다.
+
+    dbt 프로젝트는 사용자가 바꿔 끼울 수 있으므로 이름을 박아 두면 다른 프로젝트를 붙이는
+    순간 카탈로그가 통째로 빈다. 파일이 없으면 예전 기본값을 쓴다(파싱 전 화면이 죽지 않게).
     """
-    import re
     try:
-        text = (DBT_DIR / "dbt_project.yml").read_text(encoding="utf-8")
+        text = (dbt_dir / "dbt_project.yml").read_text(encoding="utf-8")
     except OSError:
         return "analytics"
     m = re.search(r"^name:\s*['\"]?([A-Za-z0-9_]+)", text, re.M)
     return m.group(1) if m else "analytics"
 
 
-DBT_PROJECT_NAME = _project_name()
+def read_yaml(f: Path) -> dict[str, Any]:
+    from ruamel.yaml import YAML
+    return (YAML(typ="safe").load(f.read_text(encoding="utf-8")) if f.exists() else None) or {}
+
+
+def check_name(v: str) -> str:
+    if not _CATALOG_RE.match(v):
+        raise ValueError(f"카탈로그와 스키마 이름은 영소문자로 시작하고 영소문자·숫자·밑줄만 쓸 수 있습니다 — {v}")
+    return v
+
+
+@lru_cache(maxsize=1)
+def tenants() -> dict[str, Tenant]:
+    """{카탈로그: 데이터셋}. 기본 데이터셋이 맨 앞이다. 폴더를 더했으면 앱을 다시 켠다."""
+    out: dict[str, Tenant] = {}
+    more = sorted(d.parent.parent for d in (DATA_DIR / "datasets").glob("*/project/dbt_project.yml"))
+    for home in [DATA_DIR, *more]:
+        base = home == DATA_DIR
+        d = Path((base and os.environ.get("DBT_PROJECT_DIR")) or (home / "project")).expanduser().resolve()
+        c = read_yaml(d / "datamates.yml")
+        cat = check_name(str(c.get("catalog") or (_project_name(d).lower() if base else home.name)))
+        raw = check_name(str(c.get("raw_schema") or os.environ.get("DATAMATES_RAW_SCHEMA") or "bronze").lower())
+        if cat in out:
+            raise ValueError(f"{home}: 카탈로그 {cat} 이(가) {out[cat].home} 와 겹칩니다.")
+        out[cat] = Tenant(cat, str(c.get("name") or cat), home, d, raw)
+    return out
+
+
+_current: contextvars.ContextVar[str | None] = contextvars.ContextVar("catalog", default=None)
+
+
+def tenant() -> Tenant:
+    """지금 요청이 보는 데이터셋."""
+    ts = tenants()
+    return ts[_current.get() or next(iter(ts))]
+
+
+@contextmanager
+def use(catalog: str) -> Iterator[Tenant]:
+    """이 블록 안에서는 그 데이터셋을 본다. 모르는 이름이면 KeyError."""
+    t = tenants()[catalog]
+    tok = _current.set(catalog)
+    try:
+        yield t
+    finally:
+        _current.reset(tok)
+
+
+_PER_TENANT = {
+    "CATALOG": lambda t: t.catalog,
+    "DBT_DIR": lambda t: t.dbt_dir,
+    "MODELS_DIR": lambda t: t.dbt_dir / "models",
+    "TARGET_DIR": lambda t: t.dbt_dir / "target",
+    "MANIFEST_PATH": lambda t: t.dbt_dir / "target" / "manifest.json",
+    # `dbt docs generate` 가 만든다. 컬럼의 실제 물리 타입이 여기 있다 — 없어도 동작한다.
+    "CATALOG_PATH": lambda t: t.dbt_dir / "target" / "catalog.json",
+    "DBT_PROJECT_NAME": lambda t: _project_name(t.dbt_dir),
+    "DB_PATH": lambda t: t.home / "datamates.db",
+    "RUNS_DIR": lambda t: t.home / "runs",
+    "LOGS_DIR": lambda t: t.home / "logs",
+    "LAKE_CATALOG": lambda t: t.home / "warehouse" / "catalog.db",
+    "LAKE_FILES": lambda t: t.home / "warehouse" / "files",
+    # 지표 정의(Ossie yaml 하나). published/ 에 있는 같은 이름의 파일이 «승인된 정의» 다.
+    "SEMANTIC_DIR": lambda t: t.home / "semantic",
+    # 수집이 적재하는 스키마. dbt 는 이 스키마를 source 로만 읽는다.
+    "RAW_SCHEMA": lambda t: t.raw_schema,
+}
+
+
+def __getattr__(name: str) -> Any:
+    if name in _PER_TENANT:
+        return _PER_TENANT[name](tenant())
+    raise AttributeError(name)
+
+
+class Scoped:
+    """데이터셋마다 따로 갖는 캐시. 지금 데이터셋의 dict 처럼 쓴다."""
+
+    def __init__(self, **init: Any) -> None:
+        self._init, self._all = init, {}
+
+    def _d(self) -> dict[str, Any]:
+        return self._all.setdefault(tenant().catalog, dict(self._init))
+
+    def __getitem__(self, k: str) -> Any:
+        return self._d()[k]
+
+    def __setitem__(self, k: str, v: Any) -> None:
+        self._d()[k] = v
+
+    def update(self, **kw: Any) -> None:
+        self._d().update(kw)
+
 
 # API 가 만든 모델이 들어갈 디렉터리. 손으로 쓴 모델과 섞이지 않게 분리한다.
 # dbt 는 models/ 아래면 어디에 있든 같게 취급하므로 동작에는 차이가 없다.
 AUTHORED_SUBDIR = "marts"
 
-# 생성한 DAG 파일 접두사. 이 접두사가 붙은 파일만 API 가 지우고 다시 쓴다.
-# 손으로 만든 DAG(dbt_smoke.py 등)을 건드리지 않기 위한 안전장치다.
+# 실행 단위 id 의 접두사. 파이프라인은 datamates_pl…, 수집은 datamates_ing… 이 된다.
 DAG_PREFIX = "datamates_"
 
-AIRFLOW_BASE_URL = os.environ.get("AIRFLOW_BASE_URL", "http://localhost:8080")
-AIRFLOW_USER = os.environ.get("AIRFLOW_USER", "admin")
 
-# ── 분석(Superset) ─────────────────────────────────────────────
-#
-# 사용자는 Superset 주소를 모른다. 브라우저는 이 서버의 /superset/* 만 부르고,
-# 그 요청을 analytics/proxy.py 가 아래 주소로 중계한다.
-#
-# 기본값이 localhost 인 것은 **이 서버가 호스트에서 돌기 때문**이다(datamates/run.sh).
-# 그래서 compose 는 8088 을 127.0.0.1 에만 묶어 둔다 — 다른 기기에서는 닿지 않지만
-# 같은 기기에서는 닿는다. 이 서버까지 컨테이너로 옮기면
-# SUPERSET_BASE_URL=http://superset:8088 로 바꾸고 포트 바인딩을 지울 수 있다.
-SUPERSET_BASE_URL = os.environ.get("SUPERSET_BASE_URL", "http://localhost:8088")
-SUPERSET_USER = os.environ.get("SUPERSET_ADMIN_USER", "admin")
-
-# 프록시가 브라우저에게 노출하는 접두사. Superset 이 만드는 절대 경로도
-# 이 값이 붙어 나오도록 X-Forwarded-Prefix 로 함께 넘긴다.
-SUPERSET_PREFIX = "/superset"
-
-
-def superset_password() -> str:
-    """서비스 계정 비밀번호. 권한 모델이 없으므로 계정은 이 하나뿐이다."""
-    return os.environ.get("SUPERSET_ADMIN_PASSWORD", "admin")
-
-# 컨테이너 안에서 dbt 를 실행할 때 쓰는 경로. dags/ 가 생성하는 DAG 이 이 값을 쓴다.
-CONTAINER_DBT_BIN = "/opt/dbt-venv/bin/dbt"
-
-# 컨테이너에서 본 Data Mates API. 수집 DAG 이 이 주소로 적재를 시킨다
-# (적재는 API 가 하고, Airflow 는 언제 돌릴지와 끝났다는 사실을 알리는 일만 맡는다).
-CONTAINER_API_BASE = os.environ.get(
-    "DATAMATES_CONTAINER_API", "http://host.docker.internal:8000/api/v1")
-# 컨테이너는 저장소 루트를 /opt/project 로 마운트한다(docker-compose 참고).
-# dbt 명령은 dbt_project.yml 이 있는 곳에서 돌아야 하므로 한 단계 들어간다.
-CONTAINER_PROJECT_DIR = "/opt/project"
-CONTAINER_DBT_DIR = CONTAINER_PROJECT_DIR + "/dbt"
-
-
-# standalone Airflow 가 기동할 때 admin 비밀번호를 적어 두는 파일. Airflow 홈 안이다.
-PASSWORD_FILE = os.environ.get(
-    "AIRFLOW_PASSWORD_FILE",
-    "/opt/airflow/simple_auth_manager_passwords.json.generated")
-
-
-def airflow_password() -> str:
-    """standalone Airflow 가 생성한 admin 비밀번호를 읽는다.
-
-    환경변수 → 파일 → docker exec 순으로 찾는다.
-    파일이 중간에 끼는 이유: 컨테이너 안에는 docker CLI 가 없어서 마지막 수단을 쓸 수
-    없다. compose 가 airflow-home 볼륨을 읽기전용으로 걸어 주면 Airflow 가 쓴 파일을
-    그대로 읽으면 된다. 호스트에서 띄웠을 때는 그 경로가 없으니 docker exec 로 내려간다.
-    비밀번호는 컨테이너를 다시 만들면 바뀌므로 어느 경로에서도 파일에 박아두지 않는다.
-    """
-    env = os.environ.get("AIRFLOW_PASSWORD")
-    if env:
-        return env
-
-    path = Path(PASSWORD_FILE)
-    if path.exists():
-        return json.loads(path.read_text())[AIRFLOW_USER]
-
-    import subprocess
-
-    out = subprocess.run(
-        ["docker", "exec", "airflow", "cat", PASSWORD_FILE],
-        capture_output=True, text=True, timeout=15,
-    )
-    if out.returncode != 0:
-        raise RuntimeError(
-            "Airflow 비밀번호를 읽지 못했습니다. AIRFLOW_PASSWORD 를 직접 지정하거나, "
-            f"airflow 컨테이너가 떠서 {PASSWORD_FILE} 을 만들었는지 확인하세요."
-        )
-    return json.loads(out.stdout)[AIRFLOW_USER]
-
-
-# ── 웨어하우스(Databricks) ──────────────────────────────────────
-#
-# 접속 값은 환경변수로만 받는다. 토큰을 파일·DAG·이미지에 적지 않는다.
-#   DATABRICKS_TOKEN           쓰기 — dbt 와 수집(ingest)이 쓴다
-#   DATABRICKS_TOKEN_READONLY  읽기 — 미리보기·이력(warehouse.py)과 Superset 이 쓴다.
-#                              SQL 권한을 «Restricted query» 로 만든 토큰이면 접속 자체가
-#                              읽기 전용이라, 조회 경로로 쓰기가 새어 나가도 Databricks 가 막는다.
-DATABRICKS_ENV = ("DATABRICKS_HOST", "DATABRICKS_HTTP_PATH", "DATABRICKS_TOKEN",
-                  "DATABRICKS_CATALOG")
-
-# 수집이 적재하는 스키마. dbt 는 이 스키마를 source 로만 읽는다.
-# Unity Catalog 는 이름을 소문자로 저장한다. 대문자로 적어도 information_schema 와 맞도록 낮춘다.
-RAW_SCHEMA = os.environ.get("DATAMATES_RAW_SCHEMA", "raw").lower()
-
-# 화면·Superset·미리보기가 시각을 보여 주는 시간대.
-TIMEZONE = os.environ.get("DATAMATES_TIMEZONE", "Asia/Seoul")
-
-
-@lru_cache(maxsize=1)
 def dbt_env() -> dict[str, str]:
-    """dbt 서브프로세스에 넘길 환경변수.
-
-    env.sh 를 source 한 셸에서 서버를 띄우면 대부분 이미 들어와 있다.
-    그렇지 않은 경우에도 최소한 파싱은 되도록 기본값을 채운다
-    (parse 는 창고에 붙지 않으므로 접속 값이 비어 있어도 된다).
-    """
-    env = dict(os.environ)
-    env.setdefault("DBT_PROFILES_DIR", str(PROFILES_DIR))
+    """dbt 서브프로세스에 넘길 환경변수. 프로필(profiles.yml)이 창고 위치를 여기서 읽는다."""
+    env, t = dict(os.environ), tenant()
     env.setdefault("DBT_TARGET", "local")
+    env.update(DBT_PROFILES_DIR=str(t.dbt_dir / "profiles"), DATAMATES_RAW_SCHEMA=t.raw_schema,
+               DATAMATES_LAKE_CATALOG=str(t.home / "warehouse" / "catalog.db"), DATAMATES_LAKE_FILES=str(t.home / "warehouse" / "files"),
+               DATAMATES_DUCKDB_EXT=str(DUCKDB_EXT_DIR), DATAMATES_TIMEZONE=TIMEZONE)
     # 익명 통계 수집이 켜져 있으면 profiles 디렉터리에 .user.yml 을 쓰려 든다.
     env["DO_NOT_TRACK"] = "1"
+    env["DBT_USE_COLORS"] = "false"           # 마지막 줄을 화면에 그대로 보여 준다
+    env["PYTHONDONTWRITEBYTECODE"] = "1"      # 앱 꾸러미 안에 파일을 쓰면 서명이 깨진다
     return env

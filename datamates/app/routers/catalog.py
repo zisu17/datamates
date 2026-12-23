@@ -11,8 +11,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import airflow_client as af
-from .. import daggen, dbtproj, manifest, state, store, warehouse
+from .. import config, dbtproj, manifest, runner, state, store, warehouse
 from ..errors import ApiError
 
 router = APIRouter(tags=["catalog"])
@@ -68,10 +67,10 @@ def catalog(q: str | None = Query(None, description="이름·경로·설명 부�
     }
 
 
-# 적재량 캐시. 테이블 하나를 세는 데 창고 왕복으로 0.3초 안팎이지만, 카탈로그 전체를 세면
+# 적재량 캐시. 테이블 하나를 세는 데 몇 ms 지만, 카탈로그 전체를 세면
 # 테이블 수만큼 곱해진다. 홈 화면이 그릴 때마다 세면 그만큼 화면이 늦게 뜬다.
 # 적재는 분 단위로 도는 일이라 1분 캐시로도 화면이 뒤처지지 않는다.
-_VOLUME: dict[str, Any] = {"at": 0.0, "data": None}
+_VOLUME = config.Scoped(at=0.0, data=None)
 _VOLUME_TTL = 60.0
 
 # **/catalog/{model_id} 보다 먼저 등록해야 한다.** 뒤에 두면 "volume" 이
@@ -93,7 +92,7 @@ def catalog_volume(refresh: bool = Query(False, description="캐시를 무시하
 
     marts = store.marts()
     entries = list(manifest.all_entries().values())
-    counts = warehouse.parallel(warehouse.count, [e["phys"] for e in entries])
+    counts = [warehouse.count(e["phys"]) for e in entries]
     items = []
     for e, rows in zip(entries, counts):
         items.append({
@@ -242,10 +241,7 @@ def load_seed(model_id: str) -> dict[str, Any]:
     state.invalidate()
     # 데이터 이벤트 트리거가 이 원천을 감시하고 있으면 여기서 깨운다.
     if out.returncode == 0:
-        try:
-            af.asset_event(daggen.model_asset_uri(model_id))
-        except af.AirflowError:
-            pass    # Airflow 가 없어도 적재 자체는 유효하다
+        runner.data_event(model_id)
     tail = [ln for ln in (out.stdout + out.stderr).splitlines() if "Done." in ln]
     if out.returncode != 0:
         raise ApiError("UPSTREAM_UNAVAILABLE",

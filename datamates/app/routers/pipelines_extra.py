@@ -15,8 +15,7 @@ from fastapi import APIRouter, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from .. import airflow_client as af
-from .. import daggen, dbtproj, graph, ingest, ingestdag, manifest, state, store
+from .. import config, daggen, dbtproj, graph, ingest, manifest, runner, state, store
 from ..errors import ApiError, not_found
 
 router = APIRouter(tags=["pipelines"])
@@ -137,7 +136,7 @@ def put_graph(pid: str, body: GraphIn) -> dict[str, Any]:
             ids.append(mid)
     p = store.pipeline_upsert(pid, {**p, "targets": ids})
     flow = graph.build(ids, p["include_seeds"])
-    daggen.write(p, flow)
+    runner.register(daggen.dag_id_of(pid))
     state.invalidate()
     return {"nodes": flow["nodes"], "edges": flow["edges"], "order": flow["order"]}
 
@@ -177,18 +176,12 @@ class PausedIn(BaseModel):
 def set_paused(pid: str, body: PausedIn) -> dict[str, Any]:
     """예약 실행 끄고 켜기.
 
-    상태는 Airflow 가 소유한다(메타스토어에 복사해 두면 Airflow UI 에서 바꾼 것과 어긋난다).
     끈다고 이미 돌고 있는 실행이 멈추지는 않고, 수동 실행도 그대로 된다 —
     멈추는 것은 예약대로 자동으로 도는 것 뿐이다.
     """
     p = _pipe(pid)
     dag_id = daggen.dag_id_of(pid)
-    if not af.dag_get(dag_id):
-        raise ApiError(
-            "UPSTREAM_UNAVAILABLE",
-            f"{p['name']} 의 DAG 이 Airflow 에 등록되지 않았습니다. "
-            "잠시 뒤 다시 시도해 주세요.", {"dagId": dag_id}, status=503)
-    af.dag_set_paused(dag_id, body.paused)
+    runner.dag_set_paused(dag_id, body.paused)
     state.invalidate()
     return {"id": pid, "dagId": dag_id, "paused": body.paused,
             "message": ("예약 실행을 껐습니다. 수동 실행은 그대로 할 수 있습니다."
@@ -251,7 +244,7 @@ def put_config(pid: str, body: ConfigIn) -> dict[str, Any]:
                        "다른 파이프라인이 적재하는 조회 전용 입력 모델, 원천 CSV(seed), "
                        "또는 데이터 수집이 적재하는 원천 테이블.")
     p = store.pipeline_upsert(pid, merged)
-    daggen.write(p, flow)
+    runner.register(daggen.dag_id_of(pid))
     state.invalidate()
     return get_config(pid)
 
@@ -264,18 +257,10 @@ def _ingest_run_state(job: dict[str, Any]) -> dict[str, Any]:
     """
     from .ingest import _run_view
 
-    dag_id = ingestdag.dag_id_of(job["id"])
-    paused = None
-    next_run = None
-    try:
-        dag = af.dag_get(dag_id)
-        paused, next_run = bool(dag.get("is_paused")), dag.get("next_dagrun_run_after")
-    except af.AirflowError:
-        pass
-    try:
-        runs = af.dag_runs(dag_id, limit=1)
-    except af.AirflowError:
-        runs = []
+    dag_id = daggen.dag_id_of(job["id"])
+    dag = runner.dag_get(dag_id) or {}
+    paused, next_run = dag.get("is_paused"), dag.get("next_dagrun_run_after")
+    runs = runner.dag_runs(dag_id, limit=1)
     last = _run_view(runs[0]) if runs else None
     # queued 도 «실행 중» 이다 — 이유는 state._run_state 주석 참고. 같은 표를 쓴다.
     return {"paused": paused, "nextRun": next_run, "latestRun": last,
@@ -309,14 +294,13 @@ def pipelines_flow() -> dict[str, Any]:
                           "cond": "success"})
 
     # 수집 → 가공. 파이프라인이 읽는 원천과, 그 원천에 적재하는 수집 작업을 잇는다.
-    # 실제로 둘을 잇는 것은 Asset 이지만(수집 DAG 의 outlets = 파이프라인 DAG 의
-    # schedule), 화면에 그리기에는 «누가 이 테이블을 채우는가» 로 보는 편이 곧다.
+    # 실제로 둘을 잇는 것은 데이터 이벤트지만(runner._follow), 화면에 그리기에는 «누가 이 테이블을 채우는가» 로 보는 편이 곧다.
     for j in store.ingest_jobs():
         nodes.append({
             "id": j["id"], "name": j["name"], "kind": "ingest",
             "freq": j.get("freq") or "수동 실행",
             "triggerType": j.get("trigger_type") or "schedule",
-            "target": j["target"], "phys": f"{ingest.RAW_SCHEMA}.{j['target']}",
+            "target": j["target"], "phys": f"{config.RAW_SCHEMA}.{j['target']}",
             **_ingest_run_state(j),
         })
 
@@ -340,7 +324,7 @@ def trend(pid: str, days: int = Query(7, ge=1, le=90)) -> dict[str, Any]:
 
     _pipe(pid)
     per_day: dict[str, dict[str, int]] = defaultdict(lambda: {"ok": 0, "err": 0})
-    for r in af.dag_runs(daggen.dag_id_of(pid), limit=days * 6):
+    for r in runner.dag_runs(daggen.dag_id_of(pid), limit=days * 6):
         ts = r.get("end_date") or r.get("start_date")
         if not ts:
             continue

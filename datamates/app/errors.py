@@ -79,7 +79,7 @@ def install(app: Any) -> None:
     from fastapi.exceptions import RequestValidationError
     from starlette.exceptions import HTTPException as StarletteHTTPException
 
-    from .airflow_client import AirflowError
+    from .runner import RunnerError
     from .dbtproj import DbtError
 
     @app.exception_handler(ApiError)
@@ -114,9 +114,7 @@ def install(app: Any) -> None:
             "VALIDATION_FAILED", str(exc),
             {"output": exc.output, "command": exc.command}, request))
 
-    @app.exception_handler(AirflowError)
-    def _airflow(request: Request, exc: AirflowError) -> JSONResponse:
-        return JSONResponse(status_code=503, content=body(
-            "UPSTREAM_UNAVAILABLE",
-            "오케스트레이션 서버(Airflow)에 연결하지 못했습니다. 컨테이너가 떠 있는지 확인해 주세요.",
-            {"status": exc.status, "body": exc.body[:500]}, request))
+    @app.exception_handler(RunnerError)
+    def _runner(request: Request, exc: RunnerError) -> JSONResponse:
+        return JSONResponse(status_code=exc.status or 500, content=body(
+            DEFAULT_CODE.get(exc.status, "ERROR"), str(exc), None, request))

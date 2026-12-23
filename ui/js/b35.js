@@ -62,7 +62,7 @@ function pipeDock(pp) {
     b.style.gap = '12px 28px'; b.style.alignItems = 'stretch';
     b.appendChild(el(`<div class="kv pd-kv">
       ${kvRow('모델', `<span class="row g6"><span class="trunc" title="${esc(d.name)}">${esc(d.name)}</span>${grpTag(d)}</span>`)}
-      ${kvRow('저장 위치', `<span class="mono t12 trunc" title="${esc(d.phys)}">${esc(d.phys)}</span>`)}
+      ${kvRow('저장 위치', `<span class="mono t12 trunc" title="${esc(fullPhys(d))}">${esc(fullPhys(d))}</span>`)}
       ${kvRow('빌드 상태', stBadge(rn.st))}
       ${kvRow('빌드 시간', esc(rn.dur || '—'))}
       ${kvRow('처리 행 수', rn.st === 'ok' ? esc(rn.rows || '—') + '건' : rn.st === 'err' ? '0건 (품질 규칙 미통과)' : '—')}

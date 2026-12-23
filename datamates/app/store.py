@@ -1,32 +1,30 @@
-"""메타스토어 — dbt 가 모르는 것만 담는다.
+"""메타스토어 — dbt 가 모르는 것만 담는다. SQLite 파일 하나다(config.DB_PATH).
 
-담는 것: 파이프라인 정의, 카탈로그 폴더, 실행 트리거 기록,
-Semantic Model의 비즈니스 정의·지표·용어 연결.
+담는 것: 파이프라인·수집 정의, 카탈로그 폴더, 마트 지정, 실행과 결과 이력, 대시보드.
 담지 않는 것: 모델 SQL·컬럼·설명·의존관계. 그건 전부 dbt 프로젝트 파일에 있고
 manifest.json 을 통해 읽는다. 두 곳에 같은 사실을 두면 반드시 어긋난다.
-
-저장소는 docker/compose.yml의 Postgres 서비스를 사용한다. Airflow 메타DB와
-카탈로그도 같은 인스턴스에서 별도 데이터베이스로 관리한다.
 """
 
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
+from collections import Counter
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any, Iterator
+from zoneinfo import ZoneInfo
 
-import psycopg
-from psycopg.rows import dict_row
-
-from .config import DATABASE_URL
+from . import config
+from .config import TIMEZONE
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS folders (
     id         TEXT PRIMARY KEY,
     name       TEXT NOT NULL,
     grp        TEXT NOT NULL CHECK (grp IN ('SOURCE', 'DATA MODEL')),
-    created_at DOUBLE PRECISION NOT NULL
+    created_at REAL NOT NULL
 );
 
 -- 모델 → 폴더 배치. 모델 자체는 dbt 가 소유하므로 여기에는 배치 정보만 둔다.
@@ -57,8 +55,8 @@ CREATE TABLE IF NOT EXISTS pipelines (
     -- 다시 적재하면 dbt 기동 비용만 seed 수만큼 더 든다.
     -- (측정: 5줄·9줄 CSV 두 개가 133초 파이프라인의 약 60%를 차지했다)
     include_seeds INTEGER NOT NULL DEFAULT 0,
-    created_at  DOUBLE PRECISION NOT NULL,
-    updated_at  DOUBLE PRECISION NOT NULL
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL
 );
 
 -- 사용자 설정(역할·기본 환경·알림 수신). 인증이 없는 설치형 단일 사용자 전제라
@@ -71,8 +69,8 @@ CREATE TABLE IF NOT EXISTS prefs (
 -- 관계 화면의 카드 위치. 모델 정의가 아니라 보기 상태라 dbt 파일에 넣지 않는다.
 CREATE TABLE IF NOT EXISTS graph_layout (
     model_id TEXT PRIMARY KEY,
-    x        DOUBLE PRECISION NOT NULL,
-    y        DOUBLE PRECISION NOT NULL
+    x        REAL NOT NULL,
+    y        REAL NOT NULL
 );
 
 -- 입력 연결의 설명과 변환 설정. 관계 자체는 SQL 의 ref() 가 정하므로 여기 없다.
@@ -101,7 +99,7 @@ CREATE TABLE IF NOT EXISTS rule_result (
     model_id TEXT NOT NULL DEFAULT '',
     status   TEXT NOT NULL,              -- ok | warn | err
     failures INTEGER NOT NULL DEFAULT 0,
-    at       DOUBLE PRECISION NOT NULL,
+    at       REAL NOT NULL,
     PRIMARY KEY (rule_uid, run_id)
 );
 CREATE INDEX IF NOT EXISTS idx_rule_result_at ON rule_result(at);
@@ -115,7 +113,7 @@ CREATE INDEX IF NOT EXISTS idx_rule_result_uid ON rule_result(rule_uid, at);
 -- 사용 중)을 파일 쓰기 전에 판단해야 해서 흐름이 뒤집힌다.
 CREATE TABLE IF NOT EXISTS model_mart (
     model_id  TEXT PRIMARY KEY,
-    marked_at DOUBLE PRECISION NOT NULL
+    marked_at REAL NOT NULL
 );
 
 -- 실행 이력의 원본은 Airflow 다. 여기에는 어떤 의도로 눌렀는지(전체/부분 재실행)만 남긴다.
@@ -134,14 +132,14 @@ CREATE TABLE IF NOT EXISTS ingest_job (
     trigger_type TEXT NOT NULL DEFAULT 'manual' CHECK (trigger_type IN ('schedule', 'manual')),
     scope       TEXT NOT NULL DEFAULT '{}',    -- JSON: 수집 범위(전체/증분)
     watermark   TEXT,                          -- 증분 수집이 덮은 마지막 시점 (ISO)
-    created_at  DOUBLE PRECISION NOT NULL,
-    updated_at  DOUBLE PRECISION NOT NULL
+    created_at  REAL NOT NULL,
+    updated_at  REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS model_history (
-    id       BIGSERIAL PRIMARY KEY,
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
     model_id TEXT NOT NULL,
-    at       DOUBLE PRECISION NOT NULL,
+    at       REAL NOT NULL,
     entries  TEXT NOT NULL DEFAULT '[]'   -- JSON: [{item, before, after, diff, change}]
 );
 CREATE INDEX IF NOT EXISTS idx_model_history ON model_history(model_id, at);
@@ -156,11 +154,11 @@ CREATE INDEX IF NOT EXISTS idx_model_history ON model_history(model_id, at);
 -- ver 는 커넥터마다 1 부터 센다. 전역 일련번호를 쓰면 화면의 «v4» 가 그 커넥터가
 -- 네 번 고쳐졌다는 뜻이 아니게 된다.
 CREATE TABLE IF NOT EXISTS ingest_version (
-    id       BIGSERIAL PRIMARY KEY,
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id   TEXT NOT NULL,
     ver      INTEGER NOT NULL,
     note     TEXT NOT NULL DEFAULT '',
-    at       DOUBLE PRECISION NOT NULL,
+    at       REAL NOT NULL,
     snapshot TEXT NOT NULL DEFAULT '{}'    -- JSON: 그 시점의 커넥터 정의(비밀 제외)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ingest_version ON ingest_version(job_id, ver);
@@ -176,52 +174,109 @@ CREATE TABLE IF NOT EXISTS credential (
     secret     TEXT NOT NULL DEFAULT '',
     expires_at TEXT,                         -- ISO 날짜. 없으면 만료 없음
     note       TEXT NOT NULL DEFAULT '',
-    created_at DOUBLE PRECISION NOT NULL,
-    updated_at DOUBLE PRECISION NOT NULL
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS run_log (
     dag_run_id  TEXT PRIMARY KEY,
     pipeline_id TEXT NOT NULL,
     from_node   TEXT,
-    created_at  DOUBLE PRECISION NOT NULL
+    created_at  REAL NOT NULL
 );
 
--- 데이터 모델 ↔ Superset 데이터셋. 분석 기능의 «관계를 따로 저장하지 않는다» 예외다.
---
--- dbt manifest 가 단일 원천이라는 원칙은 그대로다 — 이 표는 원천이 아니라
--- «플랫폼이 만든 Superset 객체의 주소록» 이다. 없으면 물리명으로 매칭해야 하고,
--- 그러면 모델 이름이 바뀌는 순간 연결이 끊긴다.
---
--- embed_uuid 는 대시보드용이 아니라 데이터셋용이 아니므로 두지 않는다.
-CREATE TABLE IF NOT EXISTS superset_dataset (
-    model_id   TEXT PRIMARY KEY,
-    dataset_id INTEGER NOT NULL,
-    phys       TEXT NOT NULL,      -- 동기화 당시의 물리 위치. 바뀌면 다시 만든다
-    synced_at  DOUBLE PRECISION NOT NULL,
-    state      TEXT NOT NULL DEFAULT 'ok'   -- ok | stale | orphan
+-- ── 실행기(runner.py) ─────────────────────────────────────────
+-- job_id 는 datamates_<파이프라인·수집 id>. 예약은 정의(pipelines · ingest_job)에 있고
+-- 여기에는 켜짐 여부와 «어느 예약 시각까지 처리했는가» 만 둔다.
+CREATE TABLE IF NOT EXISTS job_state (
+    job_id    TEXT PRIMARY KEY,
+    paused    INTEGER NOT NULL DEFAULT 0,      -- 1 따로 끔 · 2 한꺼번에 멈춤(runner.hold_all)
+    last_slot REAL NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_superset_dataset_id
-    ON superset_dataset(dataset_id);
+CREATE TABLE IF NOT EXISTS job_run (
+    run_id    TEXT PRIMARY KEY,
+    job_id    TEXT NOT NULL,
+    kind      TEXT NOT NULL DEFAULT 'manual',   -- manual | scheduled | event
+    state     TEXT NOT NULL,                    -- queued | running | success | failed
+    queued_at REAL NOT NULL,
+    start_at  REAL,
+    end_at    REAL
+);
+CREATE INDEX IF NOT EXISTS idx_job_run_job ON job_run(job_id, queued_at DESC);
+CREATE TABLE IF NOT EXISTS job_task (
+    run_id   TEXT NOT NULL REFERENCES job_run(run_id) ON DELETE CASCADE,
+    task_id  TEXT NOT NULL,
+    try_number INTEGER NOT NULL DEFAULT 1,
+    state    TEXT NOT NULL,
+    start_at REAL,
+    end_at   REAL,
+    PRIMARY KEY (run_id, task_id)
+);
 
--- 예전 Semantic Layer 표(semantic_model·semantic_field·semantic_metric·business_glossary·
--- glossary_link)는 더 만들지 않는다. 지표 정의의 정본은 Git 의 시맨틱 정의(Ossie)다(ossie.py).
--- 이미 있는 표는 지우지 않는다 — 내용이 있으면 손으로 옮긴 뒤 지운다.
+-- ── dbt 실행 이력(runlog.py) — run_results.json 을 그대로 쌓는다 ───
+CREATE TABLE IF NOT EXISTS dbt_invocation (
+    invocation_id TEXT PRIMARY KEY,
+    command TEXT, dbt_version TEXT, target_name TEXT, threads INTEGER,
+    full_refresh INTEGER, selected TEXT, vars TEXT, orchestrator TEXT,
+    started_at REAL NOT NULL, completed_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_dbt_invocation_at ON dbt_invocation(started_at);
+CREATE TABLE IF NOT EXISTS dbt_result (
+    invocation_id TEXT NOT NULL REFERENCES dbt_invocation(invocation_id) ON DELETE CASCADE,
+    unique_id TEXT NOT NULL,
+    name TEXT NOT NULL, resource_type TEXT NOT NULL, status TEXT,
+    at REAL NOT NULL, execution_time REAL, compile_seconds REAL, execute_seconds REAL,
+    rows_affected INTEGER, failures INTEGER, materialization TEXT, message TEXT, thread_id TEXT,
+    -- 테스트만 채운다
+    model_unique_id TEXT, table_name TEXT, column_name TEXT, test_type TEXT, severity TEXT,
+    PRIMARY KEY (invocation_id, unique_id)
+);
+CREATE INDEX IF NOT EXISTS idx_dbt_result_at ON dbt_result(at);
+
+-- ── 분석(analytics/board.py) ─────────────────────────────────
+-- 차트는 «무엇을 볼지»(spec)만 갖는다. 값은 열 때마다 창고에서 다시 계산한다.
+CREATE TABLE IF NOT EXISTS ana_dashboard (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL,
+    favorite INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL, updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ana_chart (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, model_id TEXT NOT NULL,
+    spec TEXT NOT NULL, favorite INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL, updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ana_item (
+    dashboard_id INTEGER NOT NULL REFERENCES ana_dashboard(id) ON DELETE CASCADE,
+    chart_id INTEGER NOT NULL REFERENCES ana_chart(id) ON DELETE CASCADE,
+    pos INTEGER NOT NULL, wide INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (dashboard_id, chart_id)
+);
 """
 
 
-def _connect() -> psycopg.Connection:
-    # dict_row 로 뜨면 r["name"] 처럼 이름으로 읽는다 — sqlite3.Row 와 같은 사용감이라
-    # 호출부를 고치지 않아도 된다.
-    #
-    # SQLite 때 걸던 PRAGMA 두 개는 없앴다. journal_mode=WAL 은 「읽기가 쓰기를 막지
-    # 않게」 하는 설정인데 Postgres 는 MVCC 라 기본이 그렇고, foreign_keys=ON 도
-    # Postgres 에서는 항상 켜져 있다.
-    return psycopg.connect(DATABASE_URL, row_factory=dict_row, connect_timeout=10)
+_TZ = ZoneInfo(TIMEZONE)
+
+
+def _day(at: float | None) -> str | None:
+    """시각(epoch) → «YYYY-MM-DD». SQL 안에서 day(at) 으로 쓴다. 컴퓨터의 시간대가 아니라
+    플랫폼 시간대로 자른다 — 「어제 통과율」이 화면의 다른 날짜와 맞아야 한다."""
+    return None if at is None else datetime.fromtimestamp(at, _TZ).strftime("%Y-%m-%d")
+
+
+def iso(at: float | None) -> str | None:
+    return None if at is None else datetime.fromtimestamp(at, _TZ).isoformat(timespec="seconds")
+
+
+def _connect() -> sqlite3.Connection:
+    # 호출마다 새로 연다 — 파일이라 1ms 도 안 걸리고, 스레드를 넘나들 일이 없어진다.
+    conn = sqlite3.connect(config.DB_PATH, timeout=30)
+    conn.row_factory = lambda cur, row: {d[0]: v for d, v in zip(cur.description, row)}
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.create_function("day", 1, _day, deterministic=True)
+    return conn
 
 
 @contextmanager
-def db() -> Iterator[psycopg.Connection]:
+def db() -> Iterator[sqlite3.Connection]:
     conn = _connect()
     try:
         yield conn
@@ -251,21 +306,15 @@ _MIGRATIONS: list[tuple[str, str, str]] = [
 
 
 def init() -> None:
+    config.DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with db() as conn:
-        # psycopg 는 파라미터 없는 execute 에 여러 문장을 한 번에 넘길 수 있다
-        # (sqlite3 의 executescript 자리).
-        conn.execute(SCHEMA)
+        # 실행기가 쓰는 동안에도 화면이 읽을 수 있게 한다. 파일에 남는 설정이라 한 번이면 된다.
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.executescript(SCHEMA)
         for table, column, ddl in _MIGRATIONS:
-            # SQLite 의 PRAGMA table_info 자리. 결과 모양이 달라서 컬럼 이름만 뽑는다.
-            have = {r["column_name"] for r in conn.execute(
-                "SELECT column_name FROM information_schema.columns "
-                "WHERE table_schema = current_schema() AND table_name = %s", (table,))}
-            if not have:            # 테이블 자체가 없으면 SCHEMA 가 방금 만들었다
-                continue
+            have = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
             if column not in have:
-                # IF NOT EXISTS 가 있어도 위 검사를 남긴다 — 어떤 컬럼이 실제로
-                # 더해졌는지 로그로 볼 수 있어야 이관 사고를 알아챈다.
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {ddl}")
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
 
 # ------------------------------------------------------------ 데이터 수집
@@ -291,7 +340,7 @@ def ingest_jobs() -> list[dict[str, Any]]:
 
 def ingest_get(jid: str) -> dict[str, Any] | None:
     with db() as conn:
-        r = conn.execute(f"SELECT {', '.join(_ING_COLS)} FROM ingest_job WHERE id = %s",
+        r = conn.execute(f"SELECT {', '.join(_ING_COLS)} FROM ingest_job WHERE id = ?",
                          (jid,)).fetchone()
         return _ing_row(r) if r else None
 
@@ -300,7 +349,7 @@ def ingest_by_target(target: str) -> dict[str, Any] | None:
     """한 raw 테이블의 적재는 수집 작업 하나만 맡는다 — 그 소유자를 찾는다."""
     with db() as conn:
         r = conn.execute(
-            f"SELECT {', '.join(_ING_COLS)} FROM ingest_job WHERE target = %s",
+            f"SELECT {', '.join(_ING_COLS)} FROM ingest_job WHERE target = ?",
             (target,)).fetchone()
         return _ing_row(r) if r else None
 
@@ -322,7 +371,7 @@ def ingest_upsert(jid: str, fields: dict[str, Any]) -> dict[str, Any]:
             """INSERT INTO ingest_job
                  (id, name, kind, target, mode, config, columns, freq, retry,
                   trigger_type, scope, dedupe, created_at, updated_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  name=excluded.name, kind=excluded.kind, target=excluded.target,
                  mode=excluded.mode, config=excluded.config, columns=excluded.columns,
@@ -343,15 +392,15 @@ def ingest_upsert(jid: str, fields: dict[str, Any]) -> dict[str, Any]:
 def ingest_versions(jid: str, limit: int = 50) -> list[dict[str, Any]]:
     with db() as conn:
         rows = conn.execute(
-            "SELECT ver, note, at, snapshot FROM ingest_version WHERE job_id = %s "
-            "ORDER BY ver DESC LIMIT %s", (jid, int(limit))).fetchall()
+            "SELECT ver, note, at, snapshot FROM ingest_version WHERE job_id = ? "
+            "ORDER BY ver DESC LIMIT ?", (jid, int(limit))).fetchall()
     return [{"ver": r["ver"], "note": r["note"], "at": r["at"],
              "snapshot": json.loads(r["snapshot"])} for r in rows]
 
 
 def ingest_version_last(jid: str) -> int:
     with db() as conn:
-        r = conn.execute("SELECT MAX(ver) AS v FROM ingest_version WHERE job_id = %s",
+        r = conn.execute("SELECT MAX(ver) AS v FROM ingest_version WHERE job_id = ?",
                          (jid,)).fetchone()
     return int(r["v"] or 0)
 
@@ -367,7 +416,7 @@ def ingest_version_add(jid: str, note: str, snapshot: dict[str, Any],
     with db() as conn:
         conn.execute(
             "INSERT INTO ingest_version (job_id, ver, note, at, snapshot) "
-            "VALUES (%s, %s, %s, %s, %s)",
+            "VALUES (?, ?, ?, ?, ?)",
             (jid, ver, note, time.time() if at is None else at,
              json.dumps(snapshot, ensure_ascii=False)))
     return ver
@@ -375,7 +424,7 @@ def ingest_version_add(jid: str, note: str, snapshot: dict[str, Any],
 
 def ingest_versions_delete(jid: str) -> None:
     with db() as conn:
-        conn.execute("DELETE FROM ingest_version WHERE job_id = %s", (jid,))
+        conn.execute("DELETE FROM ingest_version WHERE job_id = ?", (jid,))
 
 
 # ------------------------------------------------------------ 자격증명
@@ -393,7 +442,7 @@ def credentials() -> list[dict[str, Any]]:
 def credential_get(cid: str) -> dict[str, Any] | None:
     with db() as conn:
         r = conn.execute(
-            f"SELECT {', '.join(_CRED_COLS)} FROM credential WHERE id = %s",
+            f"SELECT {', '.join(_CRED_COLS)} FROM credential WHERE id = ?",
             (cid,)).fetchone()
         return dict(r) if r else None
 
@@ -418,7 +467,7 @@ def credential_upsert(cid: str, fields: dict[str, Any]) -> dict[str, Any]:
         conn.execute(
             """INSERT INTO credential
                  (id, name, kind, param, secret, expires_at, note, created_at, updated_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  name=excluded.name, kind=excluded.kind, param=excluded.param,
                  secret=excluded.secret, expires_at=excluded.expires_at,
@@ -431,18 +480,18 @@ def credential_upsert(cid: str, fields: dict[str, Any]) -> dict[str, Any]:
 
 def credential_delete(cid: str) -> None:
     with db() as conn:
-        conn.execute("DELETE FROM credential WHERE id = %s", (cid,))
+        conn.execute("DELETE FROM credential WHERE id = ?", (cid,))
 
 
 def ingest_mark(jid: str, watermark: str) -> None:
     """증분 수집이 어디까지 덮었는지 기록한다. 적재가 성공했을 때만 부른다."""
     with db() as conn:
-        conn.execute("UPDATE ingest_job SET watermark = %s WHERE id = %s", (watermark, jid))
+        conn.execute("UPDATE ingest_job SET watermark = ? WHERE id = ?", (watermark, jid))
 
 
 def ingest_delete(jid: str) -> None:
     with db() as conn:
-        conn.execute("DELETE FROM ingest_job WHERE id = %s", (jid,))
+        conn.execute("DELETE FROM ingest_job WHERE id = ?", (jid,))
     ingest_versions_delete(jid)
 
 
@@ -451,15 +500,15 @@ def ingest_delete(jid: str) -> None:
 def history_add(model_id: str, entries: list[dict[str, Any]]) -> None:
     with db() as conn:
         conn.execute(
-            "INSERT INTO model_history (model_id, at, entries) VALUES (%s, %s, %s)",
+            "INSERT INTO model_history (model_id, at, entries) VALUES (?, ?, ?)",
             (model_id, time.time(), json.dumps(entries, ensure_ascii=False)))
 
 
 def history_list(model_id: str, limit: int = 50) -> list[dict[str, Any]]:
     with db() as conn:
         rows = conn.execute(
-            "SELECT at, entries FROM model_history WHERE model_id = %s "
-            "ORDER BY at DESC LIMIT %s", (model_id, int(limit))).fetchall()
+            "SELECT at, entries FROM model_history WHERE model_id = ? "
+            "ORDER BY at DESC LIMIT ?", (model_id, int(limit))).fetchall()
     return [{"at": r["at"], "entries": json.loads(r["entries"])} for r in rows]
 
 
@@ -473,27 +522,27 @@ def folders() -> list[dict[str, Any]]:
 
 def folder_get(fid: str) -> dict[str, Any] | None:
     with db() as conn:
-        r = conn.execute("SELECT id, name, grp FROM folders WHERE id = %s", (fid,)).fetchone()
+        r = conn.execute("SELECT id, name, grp FROM folders WHERE id = ?", (fid,)).fetchone()
         return dict(r) if r else None
 
 
 def folder_create(fid: str, name: str, grp: str) -> dict[str, Any]:
     with db() as conn:
-        conn.execute("INSERT INTO folders (id, name, grp, created_at) VALUES (%s, %s, %s, %s)",
+        conn.execute("INSERT INTO folders (id, name, grp, created_at) VALUES (?, ?, ?, ?)",
                      (fid, name, grp, time.time()))
     return {"id": fid, "name": name, "grp": grp}
 
 
 def folder_rename(fid: str, name: str) -> None:
     with db() as conn:
-        conn.execute("UPDATE folders SET name = %s WHERE id = %s", (name, fid))
+        conn.execute("UPDATE folders SET name = ? WHERE id = ?", (name, fid))
 
 
 def folder_delete(fid: str) -> None:
     """폴더를 지우고 안에 있던 모델은 폴더 없음 으로 내보낸다. 모델 자체는 그대로다."""
     with db() as conn:
-        conn.execute("UPDATE model_folder SET folder_id = NULL WHERE folder_id = %s", (fid,))
-        conn.execute("DELETE FROM folders WHERE id = %s", (fid,))
+        conn.execute("UPDATE model_folder SET folder_id = NULL WHERE folder_id = ?", (fid,))
+        conn.execute("DELETE FROM folders WHERE id = ?", (fid,))
 
 
 def model_folders() -> dict[str, str | None]:
@@ -505,7 +554,7 @@ def model_folders() -> dict[str, str | None]:
 def model_folder_set(model_id: str, folder_id: str | None) -> None:
     with db() as conn:
         conn.execute(
-            "INSERT INTO model_folder (model_id, folder_id) VALUES (%s, %s) "
+            "INSERT INTO model_folder (model_id, folder_id) VALUES (?, ?) "
             "ON CONFLICT(model_id) DO UPDATE SET folder_id = excluded.folder_id",
             (model_id, folder_id))
 
@@ -521,15 +570,11 @@ def rule_results_add(rows: list[dict[str, Any]]) -> int:
     if not rows:
         return 0
     with db() as conn:
-        # Postgres 문법이다. SQLite 시절의 `INSERT OR IGNORE` · `?` · conn.executemany
-        # 가 그대로 남아 있었다. 세 가지 모두 여기서만 어긋나 있었고, 앞의 함수들은
-        # 이미 `%s` 와 `ON CONFLICT` 를 쓴다. 이 함수는 조회 경로(snapshot)에서
-        # 불리기 때문에, 터지면 홈·품질·파이프라인 흐름이 한꺼번에 500 이 됐다.
         cur = conn.cursor()
         cur.executemany(
             "INSERT INTO rule_result "
             "(rule_uid, run_id, model_id, status, failures, at) "
-            "VALUES (%s, %s, %s, %s, %s, %s) "
+            "VALUES (?, ?, ?, ?, ?, ?) "
             "ON CONFLICT (rule_uid, run_id) DO NOTHING",
             [(r["ruleUid"], r["runId"], r.get("modelId") or "", r["status"],
               int(r.get("failures") or 0), float(r["at"])) for r in rows])
@@ -559,10 +604,6 @@ def rule_results_daily(days: int = 7,
     """
     since = time.time() - days * 86400
     with db() as conn:
-        # date(at,'unixepoch','localtime') 은 SQLite 문법이라 Postgres 에서는 터진다.
-        # 날짜는 서버 로캘이 아니라 KST 로 자른다 — 화면의 다른 날짜와 같은 기준이어야
-        # 「어제 통과율」이 어제 화면과 맞는다.
-        #
         # **규칙 단위로 센다.** 한 규칙이 하루에 스무 번 돌면 실행 단위로는 그 규칙이
         # 스무 표를 갖는다 — 자주 도는 모델의 규칙이 그날 점수를 좌우한다. KPI 는
         # 규칙 개수 기준이므로, 여기서 실행을 세면 같은 지표의 어제·오늘이 서로
@@ -570,21 +611,25 @@ def rule_results_daily(days: int = 7,
         rows = conn.execute(
             "WITH last_of_day AS ("
             "  SELECT rule_uid, status,"
-            "         to_char(to_timestamp(at) AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD') AS d,"
+            "         day(at) AS d,"
             "         ROW_NUMBER() OVER ("
-            "           PARTITION BY rule_uid,"
-            "             to_char(to_timestamp(at) AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD')"
+            "           PARTITION BY rule_uid, day(at)"
             "           ORDER BY at DESC) AS rn"
-            "  FROM rule_result WHERE at >= %s"
-            + ("   AND rule_uid = ANY(%s)" if only is not None else "")
+            "  FROM rule_result WHERE at >= ?"
+            + (f"   AND rule_uid IN ({', '.join('?' * len(only))})" if only is not None else "")
             + ")"
-            "SELECT d, SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS passed, "
-            "       COUNT(*) AS known "
-            "FROM last_of_day WHERE rn = 1 GROUP BY d ORDER BY d",
-            ((since, list(only)) if only is not None else (since,))).fetchall()
-    return [{"date": r["d"], "passed": int(r["passed"]), "known": int(r["known"]),
-             "score": round(int(r["passed"]) / int(r["known"]) * 100, 1) if r["known"] else None}
-            for r in rows]
+            "SELECT d, rule_uid, status FROM last_of_day WHERE rn = 1 ORDER BY d",
+            (since, *(only or []))).fetchall()
+    # 모델 둘에 걸친 규칙(사용자 정의 SQL)은 규칙 목록과 KPI 에서 모델마다 한 줄이다.
+    # 여기서도 그만큼 세야 오늘 점이 KPI 와 같은 값이 된다.
+    times = Counter(only or [])
+    days_: dict[str, list[int]] = {}
+    for r in rows:
+        n, day_ = times[r["rule_uid"]] or 1, days_.setdefault(r["d"], [0, 0])
+        day_[0] += n * (r["status"] == "ok")
+        day_[1] += n
+    return [{"date": d, "passed": p, "known": k, "score": round(p / k * 100, 1) if k else None}
+            for d, (p, k) in days_.items()]
 
 
 # ---------------------------------------------------------------- DATA MART
@@ -603,15 +648,15 @@ def mart_set(model_id: str, on: bool) -> None:
     with db() as conn:
         if on:
             conn.execute(
-                "INSERT INTO model_mart (model_id, marked_at) VALUES (%s, %s) "
+                "INSERT INTO model_mart (model_id, marked_at) VALUES (?, ?) "
                 "ON CONFLICT(model_id) DO NOTHING", (model_id, time.time()))
         else:
-            conn.execute("DELETE FROM model_mart WHERE model_id = %s", (model_id,))
+            conn.execute("DELETE FROM model_mart WHERE model_id = ?", (model_id,))
 
 
 def mart_marked_at(model_id: str) -> float | None:
     with db() as conn:
-        r = conn.execute("SELECT marked_at FROM model_mart WHERE model_id = %s",
+        r = conn.execute("SELECT marked_at FROM model_mart WHERE model_id = ?",
                          (model_id,)).fetchone()
         return r["marked_at"] if r else None
 
@@ -641,7 +686,7 @@ def pipelines() -> list[dict[str, Any]]:
 def pipeline_get(pid: str) -> dict[str, Any] | None:
     with db() as conn:
         r = conn.execute(
-            f"SELECT {', '.join(_PIPE_COLS)} FROM pipelines WHERE id = %s", (pid,)).fetchone()
+            f"SELECT {', '.join(_PIPE_COLS)} FROM pipelines WHERE id = ?", (pid,)).fetchone()
         return _pipe_row(r) if r else None
 
 
@@ -666,7 +711,7 @@ def pipeline_upsert(pid: str, fields: dict[str, Any]) -> dict[str, Any]:
                  (id, name, description, env, freq, retry, on_fail, notify,
                   targets, task_mode, include_seeds,
                   trigger_type, upstream_pipeline_id, created_at, updated_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  name=excluded.name, description=excluded.description,
                  env=excluded.env, freq=excluded.freq, retry=excluded.retry,
@@ -687,8 +732,8 @@ def pipeline_upsert(pid: str, fields: dict[str, Any]) -> dict[str, Any]:
 
 def pipeline_delete(pid: str) -> None:
     with db() as conn:
-        conn.execute("DELETE FROM run_log WHERE pipeline_id = %s", (pid,))
-        conn.execute("DELETE FROM pipelines WHERE id = %s", (pid,))
+        conn.execute("DELETE FROM run_log WHERE pipeline_id = ?", (pid,))
+        conn.execute("DELETE FROM pipelines WHERE id = ?", (pid,))
 
 
 # ---------------------------------------------------------------- 실행 기록
@@ -699,7 +744,7 @@ def run_log_add(dag_run_id: str, pipeline_id: str,
         conn.execute(
             "INSERT INTO run_log "
             "(dag_run_id, pipeline_id, from_node, created_at) "
-            "VALUES (%s, %s, %s, %s) "
+            "VALUES (?, ?, ?, ?) "
             "ON CONFLICT(dag_run_id) DO UPDATE SET "
             "  pipeline_id=excluded.pipeline_id, from_node=excluded.from_node, "
             "  created_at=excluded.created_at",
@@ -710,7 +755,7 @@ def run_log_get(dag_run_id: str) -> dict[str, Any] | None:
     with db() as conn:
         r = conn.execute(
             "SELECT dag_run_id, pipeline_id, from_node, created_at "
-            "FROM run_log WHERE dag_run_id = %s", (dag_run_id,)).fetchone()
+            "FROM run_log WHERE dag_run_id = ?", (dag_run_id,)).fetchone()
         return dict(r) if r else None
 
 
@@ -719,20 +764,20 @@ def run_log_get(dag_run_id: str) -> dict[str, Any] | None:
 def edge_cfg_all(model_id: str) -> dict[str, dict[str, Any]]:
     with db() as conn:
         return {r["from_id"]: json.loads(r["cfg"]) for r in conn.execute(
-            "SELECT from_id, cfg FROM model_edge_cfg WHERE model_id = %s", (model_id,))}
+            "SELECT from_id, cfg FROM model_edge_cfg WHERE model_id = ?", (model_id,))}
 
 
 def edge_cfg_set(model_id: str, from_id: str, cfg: dict[str, Any]) -> None:
     with db() as conn:
         conn.execute(
-            "INSERT INTO model_edge_cfg (model_id, from_id, cfg) VALUES (%s, %s, %s) "
+            "INSERT INTO model_edge_cfg (model_id, from_id, cfg) VALUES (?, ?, ?) "
             "ON CONFLICT(model_id, from_id) DO UPDATE SET cfg = excluded.cfg",
             (model_id, from_id, json.dumps(cfg, ensure_ascii=False)))
 
 
 def transform_get(model_id: str) -> dict[str, Any] | None:
     with db() as conn:
-        r = conn.execute("SELECT cfg FROM model_transform WHERE model_id = %s",
+        r = conn.execute("SELECT cfg FROM model_transform WHERE model_id = ?",
                          (model_id,)).fetchone()
         return json.loads(r["cfg"]) if r else None
 
@@ -740,55 +785,22 @@ def transform_get(model_id: str) -> dict[str, Any] | None:
 def transform_set(model_id: str, cfg: dict[str, Any]) -> None:
     with db() as conn:
         conn.execute(
-            "INSERT INTO model_transform (model_id, cfg) VALUES (%s, %s) "
+            "INSERT INTO model_transform (model_id, cfg) VALUES (?, ?) "
             "ON CONFLICT(model_id) DO UPDATE SET cfg = excluded.cfg",
             (model_id, json.dumps(cfg, ensure_ascii=False)))
-
-
-# ---------------------------------------------------------------- 분석 데이터셋
-
-def ds_all() -> dict[str, dict[str, Any]]:
-    """모델id → {datasetId, phys, syncedAt, state}."""
-    with db() as conn:
-        return {r["model_id"]: {"datasetId": r["dataset_id"], "phys": r["phys"],
-                                "syncedAt": r["synced_at"], "state": r["state"]}
-                for r in conn.execute("SELECT * FROM superset_dataset")}
-
-
-def ds_by_dataset() -> dict[int, str]:
-    """데이터셋id → 모델id. 차트·대시보드에서 모델로 거슬러 올라갈 때 쓴다."""
-    with db() as conn:
-        return {r["dataset_id"]: r["model_id"]
-                for r in conn.execute(
-                    "SELECT model_id, dataset_id FROM superset_dataset")}
-
-
-def ds_set(model_id: str, dataset_id: int, phys: str, state: str = "ok") -> None:
-    with db() as conn:
-        conn.execute(
-            "INSERT INTO superset_dataset (model_id, dataset_id, phys, synced_at, state) "
-            "VALUES (%s, %s, %s, %s, %s) ON CONFLICT(model_id) DO UPDATE SET "
-            "dataset_id = excluded.dataset_id, phys = excluded.phys, "
-            "synced_at = excluded.synced_at, state = excluded.state",
-            (model_id, int(dataset_id), phys, time.time(), state))
-
-
-def ds_delete(model_id: str) -> None:
-    with db() as conn:
-        conn.execute("DELETE FROM superset_dataset WHERE model_id = %s", (model_id,))
 
 
 # ---------------------------------------------------------------- 설정
 
 def pref_get(key: str, default: str = "") -> str:
     with db() as conn:
-        r = conn.execute("SELECT v FROM prefs WHERE k = %s", (key,)).fetchone()
+        r = conn.execute("SELECT v FROM prefs WHERE k = ?", (key,)).fetchone()
         return r["v"] if r else default
 
 
 def pref_set(key: str, value: str) -> None:
     with db() as conn:
-        conn.execute("INSERT INTO prefs (k, v) VALUES (%s, %s) "
+        conn.execute("INSERT INTO prefs (k, v) VALUES (?, ?) "
                      "ON CONFLICT(k) DO UPDATE SET v = excluded.v", (key, str(value)))
 
 
@@ -804,6 +816,6 @@ def layout_set(positions: dict[str, dict[str, float]]) -> None:
     with db() as conn:
         for mid, p in positions.items():
             conn.execute(
-                "INSERT INTO graph_layout (model_id, x, y) VALUES (%s, %s, %s) "
+                "INSERT INTO graph_layout (model_id, x, y) VALUES (?, ?, ?) "
                 "ON CONFLICT(model_id) DO UPDATE SET x = excluded.x, y = excluded.y",
                 (mid, float(p.get("x", 0)), float(p.get("y", 0))))

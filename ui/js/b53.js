@@ -117,7 +117,7 @@ async function anaToggleFav(it) {
 function anaAssetMenu(it, anchor) {
   const items = [{ icon: 'eye', label: '열기', run: () => anaOpenAsset(it) }];
   if (it.kind === 'dashboard') {
-    items.push({ icon: 'ext', label: '편집', run: () => window.open(it.editUrl, '_blank') });
+    items.push({ icon: 'ext', label: '편집', run: () => { anaOpenTab(it.id); anaEditDash(it.id); } });
   } else if (it.modelId) {
     items.push({ icon: 'model', label: '데이터 모델 보기', run: () => go('modeling', it.modelId) });
   }
@@ -323,14 +323,18 @@ function anaListView(main) {
   body.appendChild(g);
 }
 
-function anaEmbedUrl(dashId) {
-  // standalone=2 — 엔진의 전역 네비게이션과 **대시보드 제목 헤더**를 걷어낸다.
-  // 제목·편집 버튼은 우리 화면이 이미 갖고 있어서, 1 로 두면 같은 제목이 두 번 나온다.
-  // 3 은 리포트 모드라 필터 바까지 사라지므로 쓰지 않는다.
-  // show_filters·expand_filters 로 상단 필터를 펼친 채 연다.
-  return `${ORIGIN}/superset/dashboard/${encodeURIComponent(dashId)}/`
-    + '?standalone=2&show_filters=1&expand_filters=1';
+/* 대시보드는 dash.html 이 그린다. 이름·배치 편집도 그 안에서 한다. */
+const anaEmbedUrl = (dashId, edit) => `${ORIGIN}/dash.html?id=${encodeURIComponent(dashId)}&catalog=${encodeURIComponent(CATALOG)}${edit ? '&edit=1' : ''}`;
+function anaEditDash(id) {
+  const f = ANA.frames[id];
+  if (f) f.src = anaEmbedUrl(id, true);
 }
+window.addEventListener('message', (e) => {
+  const f = e.data && e.data.dash && ANA.frames[e.data.dash];
+  if (!f || e.source !== f.contentWindow) return;
+  f.src = anaEmbedUrl(e.data.dash);
+  if (e.data.saved) { toast('저장했습니다.'); anaLoad(true); }
+});
 
 /* ── 상세 화면 ──────────────────────────────────────────────── */
 
@@ -376,12 +380,12 @@ function anaDetailView(host, d) {
   const slot = el('<div class="ana-frame-slot f1" data-dash="' + esc(d.id) + '"></div>');
   host.appendChild(slot);
 
-  // 새로고침은 프레임을 다시 띄운다 — 엔진이 질의를 다시 돌린다.
+  // 새로고침은 프레임을 다시 띄운다 — 차트마다 값을 다시 계산한다.
   $('#anaRefresh', top).onclick = () => {
     const f = ANA.frames[d.id];
     if (f) f.src = anaEmbedUrl(d.id);
   };
-  $('#anaEdit', top).onclick = () => window.open(d.editUrl, '_blank');
+  $('#anaEdit', top).onclick = () => anaEditDash(d.id);
 }
 
 /* ── 진입 ───────────────────────────────────────────────────── */

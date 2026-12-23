@@ -121,7 +121,7 @@ pipeCanvas = function (pp, edit) {
   g.nodes.forEach(n => {
     const card = pnodeEl(pp, n, runs, edit);
     card.onclick = (ev) => { if (ev.target.closest('[data-prm],[data-pport]')) return;
-      S.pipeNodeK = n.key; S.pipeTab = S.pipeTab || '빌드 정보'; render(); };
+      S.pipeNodeK = n.key; S.pipeTab = S.pipeTab || '빌드 정보'; cvForget('pipeScroll'); render(); };
     c.appendChild(card);
   });
   setTimeout(() => drawPEdges(pp, c, svg, edit, g), 0);
@@ -129,6 +129,8 @@ pipeCanvas = function (pp, edit) {
   const wrap = $('#pfWrap', holder);
   wireCanvas({
     host: holder, wrap, w, h, zoom: 'pipeZoom', pos: 'pipeScroll',
+    /* 구성 모드에서는 따라가지 않는다 — 상자를 끌어 놓은 자리가 움직이면 안 된다 */
+    sel: edit ? null : () => ({ ctx: pp.id, key: S.pipeNodeK || null, el: S.pipeNodeK ? $('.pn.sel', c) : null }),
     onDragBox: edit ? {
       start: (k, box) => { S.pipeNodeK = k; $$('.pn', c).forEach(x => x.classList.toggle('sel', x === box)); },
       move: (k, x, y) => { const n = nodeOf(g, k); n.x = x; n.y = y; drawPEdges(pp, c, svg, edit, g); },

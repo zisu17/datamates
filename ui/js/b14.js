@@ -474,7 +474,7 @@ function qTrendCard() {
     b.appendChild(el(QUAL.loading
       ? `<div class="empty" style="padding:34px">${ic('clock')}<span>이력을 불러오는 중…</span></div>`
       : `<div class="empty" style="padding:34px">${ic('info')}<span class="empty-t">검사 이력을 조회할 수 없습니다.</span>
-           <span>실행 이력은 Elementary 저장소에 기록됩니다.</span></div>`));
+           <span>실행 이력은 이 컴퓨터에 기록됩니다.</span></div>`));
     return c;
   }
   if (!items.length) {
@@ -1456,7 +1456,7 @@ async function qDeleteTarget(t) {
 }
 
 /* 결과 내려받기 — 서버가 CSV 를 만든다(엑셀에서 한글이 깨지지 않게 BOM 포함) */
-function qExport() { location.href = BASE + '/quality/report:export'; }
+function qExport() { location.href = BASE + '/quality/report:export?catalog=' + encodeURIComponent(CATALOG); }
 
 /* ============================================================
    13. 화면 조립

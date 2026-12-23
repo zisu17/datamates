@@ -2,7 +2,7 @@
 
 
 (function () {
-  const LSK = 'datamates.catalog.tree.v1';
+  const LSK = TREE_KEY;
 
 
 
@@ -449,7 +449,7 @@
   modelList = function () {
     const totF = FOLDERS.length, onF = FOLDERS.filter(f => !isHidden(f.id)).length;
     const sel = selFolders();
-    const left = el('<aside class="mod-l tg-side ' + (S.leftOpen ? '' : 'closed') + '" style="' + (S.leftOpen ? 'width:' + S.leftW + 'px' : '') + '" aria-label="카탈로그">'
+    const left = el('<aside class="mod-l tg-side lpane ' + (S.leftOpen ? '' : 'closed') + '" style="' + (S.leftOpen ? 'width:' + S.leftW + 'px' : '') + '" aria-label="카탈로그">'
       + (R().canModel ? '<button class="svc-act" title="새 데이터 모델 생성">' + ic('plus') + '<span>새 모델</span></button>' : '')
       + '<div class="mod-l-body f1 col" style="min-height:0">'
       + '<div class="tg-bar"><span class="f1">카탈로그</span>'
@@ -464,7 +464,7 @@
       + '<div class="f1" style="overflow:auto" id="mList"></div>'
       + '</div>' + (S.leftOpen ? '<div class="grip l" id="gripL" title="폭 조절"></div>' : '') + '</aside>');
 
-    left.appendChild(foldBtn('leftOpen'));
+    left.appendChild(pinBtn());
     const nw = $('.svc-act', left);
     if (nw) nw.onclick = openNewModel;
     const ml = $('#mList', left);
@@ -521,7 +521,7 @@
     '왼쪽 카탈로그 는 데이터 흐름 순서에 따라 SOURCE · DATA MODEL · DATA MART 로 나뉩니다.',
     '맵에서 화살표를 클릭하면 모델의 컬럼이 표시되고, 컬럼을 선택하면 컬럼 계보가 강조됩니다.',
     '⌘(윈도우는 Ctrl)를 누른 상태로 모델을 여러 개 선택하면 「파이프라인 생성」을 사용할 수 있습니다.',
-    '모델 상세 「정의」 탭에서 SQL 과 연결된 지표를 확인합니다. 모델 설명과 지표는 메타 관리에서 편집합니다.',
+    '모델 상세 「정의」 탭에서 SQL 과 연결된 지표를 확인합니다. 모델 설명과 지표는 메타데이터 관리에서 편집합니다.',
     '모델 사이의 실행 순서는 SQL 의 ref() 가 결정합니다.',
     '여러 모델을 거친 최종 모델만 DATA MART 로 지정합니다. 중간 모델은 내부 가공용입니다.',
     'DATA MART 로 지정하면 데이터 분석에서 선택할 수 있고, 다른 모델의 입력으로는 사용할 수 없습니다.',

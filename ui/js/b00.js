@@ -4,11 +4,27 @@
 const $ = (s, r) => (r || document).querySelector(s);
 const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
 const el = (h) => { const t = document.createElement('template'); t.innerHTML = h.trim(); return t.content.firstElementChild; };
+/* 보고 있는 데이터셋 = 카탈로그. 주소의 ?catalog= 이 정하고, 없으면 마지막에 보던 것이다. 빈 값이면 서버의 기본 데이터셋.
+   탭마다 주소가 따로라, 한 탭에서 바꿔도 다른 탭이 저장하는 곳은 바뀌지 않는다. */
+let CATALOG = (() => {
+  const u = new URL(location.href), last = localStorage.getItem('datamates.catalog');
+  if (!u.searchParams.get('catalog') && last) { u.searchParams.set('catalog', last); history.replaceState(null, '', u); }
+  return u.searchParams.get('catalog') || '';
+})();
+let TENANTS = [];                                          // 서버가 준 데이터셋 목록 [{catalog, name}]
+const TREE_KEY = 'datamates.catalog.tree.v1' + (CATALOG ? ':' + CATALOG : '');      // 폴더 설정도 데이터셋마다 따로
+/* 다른 데이터셋으로 — 화면이 들고 있던 것을 남김없이 버리려고 페이지를 새로 연다 */
+function openCatalog(catalog, hash) {
+  localStorage.setItem('datamates.catalog', catalog);
+  location.href = `${location.pathname}?catalog=${encodeURIComponent(catalog)}${hash == null ? '#/' + S.page : hash}`;
+}
+const dsName = () => TENANTS.length > 1 ? (TENANTS.find(x => x.catalog === CATALOG) || {}).name || CATALOG : '';      // 하나뿐이면 말하지 않는다
+const fullPhys = (d) => (CATALOG ? CATALOG + '.' : '') + d.phys;      // 카탈로그.스키마.테이블
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const ic = (n, cls) => `<svg class="ic ${cls||''}" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><use href="#i-${n}"/></svg>`;
 const ic14 = (n, cls) => `<svg class="ic ${cls||''}" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><use href="#i-${n}"/></svg>`;
 
-/* 서비스 아이콘(#svc-*)과 워드마크 — 머리줄 · 서비스 전환 · 홈 카드가 함께 쓴다 */
+/* 서비스 아이콘(#svc-*)과 워드마크 — 왼쪽 아이콘 줄과 홈이 함께 쓴다 */
 const svcIcon = (id, px) => `<svg class="svc-i" width="${px}" height="${px}" viewBox="0 0 64 64" aria-hidden="true"><use href="#svc-${id}"/></svg>`;
 const wordmark = (cls) => `<span class="wm ${cls || ''}">datamates<b>.</b></span>`;
 
@@ -119,7 +135,7 @@ const MENUS = [
   { id:'pipeline', label:'데이터 파이프라인', icon:'pipe' },
   { id:'quality', label:'데이터 품질', icon:'shield' },
   { id:'analytics', label:'데이터 분석', icon:'chart' },
-  { id:'metadata', label:'메타 관리', icon:'book' },
+  { id:'metadata', label:'메타데이터 관리', icon:'book' },
 ];
 
 const S = {
@@ -135,7 +151,8 @@ const S = {
   catalogSel:null, pipeSel:null, qOpen:{}, savedHint:false,
 };
 /* 화면 폭 단계 — nar(<1180) 은 헤더 축약, xnar(<1040) 은 사이드바 아이콘 + 상세 오버레이 */
-function widthTier() { const w = window.innerWidth; return { nar: w < 1180, xnar: w < 1040 }; }
+const appW = () => window.innerWidth - 88;      // 왼쪽 아이콘 줄(app.css .rail)을 뺀 폭
+function widthTier() { const w = appW(); return { nar: w < 1180, xnar: w < 1040 }; }
 const R = () => CAPS;
 const ENVS = { dev:{ label:'개발', c:'var(--accents-indigo)' }, stg:{ label:'검증', c:'var(--accents-orange)' }, prod:{ label:'운영', c:'var(--accents-green)' } };
 

@@ -1,4 +1,0 @@
-packages:
-  # 실행 이력(dbt_run_results 등)을 ops 스키마에 쌓는다. Data Mates 의 이력·홈·품질 화면이 읽는다.
-  - package: elementary-data/elementary
-    version: 0.25.1

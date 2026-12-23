@@ -84,26 +84,11 @@ def _mark_blocked(e: dict[str, Any], downstream: list[str], is_mart: bool) -> st
 def mart_usage(model_id: str, is_mart: bool | None = None) -> dict[str, Any]:
     """이 모델을 쓰는 분석 — 해제 가능 여부의 근거.
 
-    데이터셋 매핑이 없으면 분석이 붙었을 수 없으므로 엔진을 부르지 않는다.
-    엔진이 응답하지 않으면 «모른다» 를 그대로 돌려준다. 사용 중이 아닌 것으로
-    단정하고 해제해 버리면 남의 대시보드가 조용히 깨진다.
+    쓰는 분석이 있으면 해제를 막는다. 풀어 버리면 대시보드가 조용히 깨진다.
     """
     if is_mart is None:
         is_mart = model_id in store.marts()
-    ds = store.ds_all().get(model_id)
-    if not ds:
-        return {"analyses": [], "analysisCount": 0, "dashboards": [],
-                "usageKnown": True, "canUnmark": is_mart, "unmarkBlockedReason": ""}
-
-    try:
-        used = ana.model_analyses(model_id)
-    except Exception as exc:      # noqa: BLE001 — 엔진 장애가 카탈로그를 막지 않는다
-        return {"analyses": [], "analysisCount": 0, "dashboards": [],
-                "usageKnown": False, "canUnmark": False,
-                "unmarkBlockedReason":
-                    "분석 엔진에 연결할 수 없어 사용 중인 분석을 확인하지 못했습니다. "
-                    f"확인 후 다시 시도해 주세요. ({str(exc)[:80]})"}
-
+    used = ana.model_analyses(model_id)
     n = len(used["analyses"])
     reason = ""
     if n:
@@ -133,9 +118,7 @@ def mark_mart(model_id: str) -> dict[str, Any]:
                        status=409)
 
     store.mart_set(model_id, True)
-    # 마트가 되어야 분석에서 고를 수 있다 — 데이터셋을 지금 만들어 둔다.
-    synced, sync_error = _sync_one(model_id, e)
-    return {**mart_status(model_id), "synced": synced, "syncError": sync_error,
+    return {**mart_status(model_id),
             "message": f"{e['name']} 을(를) DATA MART 로 지정했습니다. "
                        "데이터 분석에서 선택할 수 있습니다."}
 
@@ -159,15 +142,6 @@ def unmark_mart(model_id: str) -> dict[str, Any]:
     return {**mart_status(model_id),
             "message": f"{e['name']} 의 DATA MART 지정을 해제했습니다. "
                        "일반 데이터 모델로 돌아갑니다."}
-
-
-def _sync_one(model_id: str, entry: dict[str, Any]) -> tuple[bool, str]:
-    from ..analytics import sync as ds_sync
-    try:
-        ds_sync.sync_one(model_id, entry, ds_sync._database_id())
-        return True, ""
-    except Exception as exc:      # noqa: BLE001 — 지정 자체는 이미 유효하다
-        return False, str(exc)[:200]
 
 
 @router.get("/marts")

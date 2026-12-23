@@ -1,0 +1,18 @@
+# 맥 앱에 담는 파이썬 패키지. 서버·dbt·지표 계산·창이 한 환경을 같이 쓴다.
+fastapi==0.121.2
+uvicorn==0.41.0
+httpx==0.28.1
+python-multipart==0.0.20
+ruamel.yaml==0.18.16
+pyarrow==25.0.0
+# 창고 엔진. dbt-duckdb 와 같은 판을 써야 서로 만든 파일을 읽는다.
+duckdb==1.5.5
+dbt-core==1.12.0
+dbt-duckdb==1.11.0
+# 지표 계산기(t2s)가 파서 판을 고정한다. 컬럼 계보(collineage.py)도 같은 것을 쓴다.
+sqlglot==30.25.0
+# 창. 맥에서는 시스템 웹뷰(WKWebView)를 쓴다.
+pywebview==6.1
+# 지표 계산기. Docker 이미지와 같은 커밋이다.
+t2s @ https://github.com/zisu17/text2sql-plugin/archive/084632734463fbcbd67e13515d6bf2253a044675.tar.gz
+pyobjc-framework-UserNotifications==13.1

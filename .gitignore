@@ -53,3 +53,6 @@ scripts/*
 
 # 로컬 전용 설정 (권한 허용 목록 등) — 사람마다 다르다
 .claude/settings.local.json
+
+# 맥 앱을 만들 때 생기는 것 — 파이썬·라이브러리·완성된 앱
+.build/

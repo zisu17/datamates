@@ -1,23 +1,19 @@
 """데이터 파이프라인 — 정의 · 실행 그래프 · 실행.
 
 실행 순서는 API 가 정하지 않는다. 모델의 ref() 관계에서 계산해(graph.build)
-Airflow 태스크 의존성으로 옮길 뿐이다. 화면에도 읽기 전용으로 보여준다.
+실행기(runner.py)에 넘길 뿐이다. 화면에도 읽기 전용으로 보여준다.
 """
 
 from __future__ import annotations
 
-import logging
-import threading
 import time
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from .. import airflow_client as af
-from .. import daggen, graph, manifest, state, store
+from .. import daggen, graph, manifest, runner, state, store
 
-logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/pipelines", tags=["pipelines"])
 
 class PipelineIn(BaseModel):
@@ -130,10 +126,10 @@ def _suggestion(p: dict[str, Any], flow: dict[str, Any]) -> dict[str, Any] | Non
 
 
 def _sync_dag(p: dict[str, Any]) -> dict[str, Any]:
-    """DAG 파일을 다시 쓴다. 파이프라인 정의가 바뀔 때마다 호출한다."""
-    flow = _flow(p)
-    path = daggen.write(p, flow)
-    return {"flow": flow, "dag_path": str(path), "dag_id": daggen.dag_id_of(p["id"]),
+    """예약을 새 정의로 다시 잡는다. 파이프라인 정의가 바뀔 때마다 호출한다."""
+    flow, dag_id = _flow(p), daggen.dag_id_of(p["id"])
+    runner.register(dag_id)
+    return {"flow": flow, "dag_id": dag_id,
             "cron": daggen.FREQ_CRON.get(p["freq"]), "model_count": len(flow["order"])}
 
 
@@ -162,39 +158,9 @@ def create_pipeline(body: PipelineIn) -> dict[str, Any]:
     p = store.pipeline_upsert(pid, body.model_dump())
     state.invalidate()
     out = {**p, **_sync_dag(p)}
-    out["autoStart"] = _autostart(p, out["dag_id"])
+    out["autoStart"] = (p.get("trigger_type") or "schedule") != "manual"
     out["suggestion"] = _suggestion(p, out["flow"])
     return out
-
-
-def _autostart(p: dict[str, Any], dag_id: str) -> bool:
-    """스스로 도는 파이프라인이면 만들자마자 깨운다. 켤 예정이면 True.
-
-    Airflow 는 새 DAG 을 **정지 상태로 만든다**(dags_are_paused_at_creation=True).
-    그래서 예약이나 데이터 이벤트로 만들어 두면 시각이 와도, 원천이 갱신돼도
-    아무 일이 일어나지 않는다. 화면에는 「데이터 이벤트」라고 적혀 있는데 실제로는
-    멈춰 있는 것이라, 사용자가 알아챌 방법이 없다 — 실제로 이 프로젝트에서
-    수집이 Asset 을 발행했는데 구독 파이프라인이 정지 상태라 그냥 지나갔다.
-
-    수동 실행은 깨우지 않는다. 그건 사람이 누를 때 실행 경로가 알아서 깨운다.
-    수정할 때도 깨우지 않는다 — 사용자가 일부러 멈춰 둔 것을 되돌리면 안 된다.
-
-    **응답을 붙잡지 않는다.** DAG 프로세서가 파일을 읽는 데 15초쯤 걸리는데
-    그동안 저장 버튼이 멈춰 있으면 안 된다. 뒤에서 기다렸다 켜고, 실패하면
-    로그만 남긴다 — 화면의 일시정지 토글로 언제든 켤 수 있다.
-    """
-    if (p.get("trigger_type") or "schedule") == "manual":
-        return False
-
-    def run() -> None:
-        try:
-            _wait_for_dag(dag_id)
-            af.dag_unpause(dag_id)
-        except Exception:      # noqa: BLE001
-            logger.warning("파이프라인 DAG 을 깨우지 못했습니다: %s", dag_id)
-
-    threading.Thread(target=run, daemon=True).start()
-    return True
 
 
 @router.get("/{pid}")
@@ -230,25 +196,13 @@ def delete_pipeline(pid: str) -> dict[str, Any]:
                                               "upstream_pipeline_id": None})
             detached.append(dep["name"])
 
-    removed = daggen.remove(pid)
     store.pipeline_delete(pid)
     # 캐시를 안 비우면 모델 삭제 가드가 «지워진 파이프라인이 사용 중» 이라며
     # 3초(TTL) 동안 409 를 낸다 — 실제로 겪은 순서다: 파이프라인 삭제 직후 모델 삭제.
     state.invalidate()
 
-    # 남은 파이프라인의 DAG 을 전부 다시 쓴다 — 소유권이 바뀌기 때문이다.
-    # (지워진 파이프라인이 맡던 모델은 생성순으로 다음 파이프라인이 승계한다)
-    remaining = store.pipelines()
-    owner = graph.ownership(remaining)
-    for p2 in remaining:
-        daggen.write(p2, graph.flow_for(p2, remaining, owner))
-
-    # DAG 파일을 지워도 Airflow 메타DB 에는 한동안 남는다. 같이 정리한다.
-    try:
-        af.dag_delete(daggen.dag_id_of(pid))
-    except af.AirflowError:
-        pass
-    return {"deleted": pid, "dag_removed": removed, "detached": detached}
+    runner.dag_delete(daggen.dag_id_of(pid))
+    return {"deleted": pid, "detached": detached}
 
 
 @router.get("/{pid}/graph")
@@ -257,27 +211,6 @@ def pipeline_graph(pid: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------- 실행
-
-def _wait_for_dag(dag_id: str, timeout: float = 90.0) -> dict[str, Any]:
-    """Airflow 가 새 DAG 파일을 읽어들일 때까지 기다린다.
-
-    DAG 프로세서는 주기적으로 폴더를 훑기 때문에 저장 직후에는 아직 없다.
-    주기는 AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL 이고 docker-compose 에서
-    15초로 낮춰 두었다(Airflow 3 기본값은 300초라 그대로 두면 5분을 기다린다).
-    첫 실행에서만 걸리는 지연이라 여기서 흡수하고, 넘기면 원인을 그대로 알린다.
-    """
-    deadline = time.time() + timeout
-    while True:
-        d = af.dag_get(dag_id)
-        if d:
-            return d
-        if time.time() > deadline:
-            raise HTTPException(
-                504, f"Airflow 가 {dag_id} 을(를) {timeout:.0f}초 안에 불러오지 못했습니다. "
-                     "DAG 프로세서 주기(AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL)를 "
-                     "확인하거나, DAG 파일에 문법 오류가 없는지 보세요.")
-        time.sleep(2)
-
 
 @router.post("/{pid}/runs", status_code=202)
 def run_pipeline(pid: str, body: RunIn) -> dict[str, Any]:
@@ -290,19 +223,12 @@ def run_pipeline(pid: str, body: RunIn) -> dict[str, Any]:
         raise HTTPException(400, f"{body.from_node} 은(는) 이 파이프라인의 실행 대상이 아닙니다.")
 
     dag_id = daggen.dag_id_of(pid)
-    _sync_dag(p)                    # 저장 이후 모델이 바뀌었을 수 있으니 항상 최신화
-    _wait_for_dag(dag_id)
-    af.dag_unpause(dag_id)
-
-    run = af.trigger(dag_id, conf={"pipeline_id": pid, "from_node": body.from_node},
-                     note=None)
+    run = runner.trigger(dag_id, conf={"from_node": body.from_node})
     run_id = run["dag_run_id"]
     store.run_log_add(run_id, pid, body.from_node)
 
-    # 부분 재실행은 Airflow 의 clear 로 처리한다. 새 run 을 만든 뒤 필요 없는
-    # 앞 단계를 성공으로 두고 대상만 다시 돌리는 방식은 상태가 꼬인다.
     rerun_from = None
-    if body.from_node and p["task_mode"] == "per_model":
+    if body.from_node:
         rerun_from = graph.downstream_of(flow["order"], body.from_node, flow["edges"])
 
     return {"dag_id": dag_id, "run_id": run_id, "state": run.get("state"),
@@ -311,7 +237,7 @@ def run_pipeline(pid: str, body: RunIn) -> dict[str, Any]:
 
 @router.post("/{pid}/runs/{run_id}/rerun", status_code=202)
 def rerun_from(pid: str, run_id: str, body: RunIn) -> dict[str, Any]:
-    """이미 끝난 실행에서 특정 모델부터 다시 돌린다 — Airflow 의 clear 를 쓴다."""
+    """이미 끝난 실행에서 특정 모델부터 다시 돌린다 ."""
     p = _pipeline_or_404(pid)
     flow = _flow(p)
     if p["task_mode"] != "per_model":
@@ -322,14 +248,14 @@ def rerun_from(pid: str, run_id: str, body: RunIn) -> dict[str, Any]:
         raise HTTPException(400, "다시 실행할 모델을 지정해 주세요.")
 
     targets = graph.downstream_of(flow["order"], body.from_node, flow["edges"])
-    af.clear_tasks(daggen.dag_id_of(pid), run_id, [daggen.task_id_of(m) for m in targets])
+    runner.clear_tasks(daggen.dag_id_of(pid), run_id, [daggen.task_id_of(m) for m in targets])
     return {"run_id": run_id, "cleared": targets}
 
 
 @router.get("/{pid}/runs")
 def list_runs(pid: str, limit: int = 20) -> list[dict[str, Any]]:
     _pipeline_or_404(pid)
-    runs = af.dag_runs(daggen.dag_id_of(pid), limit=limit)
+    runs = runner.dag_runs(daggen.dag_id_of(pid), limit=limit)
     return [{"run_id": r["dag_run_id"], "state": r.get("state"),
              "start": r.get("start_date"), "end": r.get("end_date"),
              "from_node": (store.run_log_get(r["dag_run_id"]) or {}).get("from_node")}
@@ -339,7 +265,7 @@ def list_runs(pid: str, limit: int = 20) -> list[dict[str, Any]]:
 @router.get("/{pid}/runs/latest")
 def latest_run(pid: str) -> dict[str, Any]:
     p = _pipeline_or_404(pid)
-    runs = af.dag_runs(daggen.dag_id_of(pid), limit=1)
+    runs = runner.dag_runs(daggen.dag_id_of(pid), limit=1)
     if not runs:
         return {"run_id": None, "state": None, "nodes": {},
                 "flow": _flow(p), "message": "실행 이력이 없습니다."}
@@ -350,7 +276,7 @@ def latest_run(pid: str) -> dict[str, Any]:
 def run_detail(pid: str, run_id: str) -> dict[str, Any]:
     """모델별 상태를 조립한다.
 
-    Airflow 태스크 상태 = 돌았는가 / 실패했는가.
+    실행기의 태스크 상태 = 돌았는가 / 실패했는가.
     dbt run_results.json = 몇 건을 처리했는가 / 얼마나 걸렸는가 / 테스트는 어땠는가.
     화면은 둘 다 필요해서 여기서 합친다.
     """
@@ -358,8 +284,8 @@ def run_detail(pid: str, run_id: str) -> dict[str, Any]:
     flow = _flow(p)
     dag_id = daggen.dag_id_of(pid)
 
-    run = af.dag_run(dag_id, run_id)
-    tis = {t["task_id"]: t for t in af.task_instances(dag_id, run_id)}
+    run = runner.dag_run(dag_id, run_id)
+    tis = {t["task_id"]: t for t in runner.task_instances(dag_id, run_id)}
     results = daggen.read_run_results(pid, run_id)
 
     # 테스트 결과는 모델과 별도 노드다. 모델별로 먼저 묶는다 — 아래 노드 상태
@@ -420,8 +346,5 @@ def run_detail(pid: str, run_id: str) -> dict[str, Any]:
 def node_log(pid: str, run_id: str, model_id: str, try_number: int = 1) -> dict[str, Any]:
     p = _pipeline_or_404(pid)
     task_id = "build__all" if p["task_mode"] == "single" else daggen.task_id_of(model_id)
-    try:
-        text = af.task_log(daggen.dag_id_of(pid), run_id, task_id, try_number)
-    except af.AirflowError as e:
-        raise HTTPException(e.status or 500, f"로그를 가져오지 못했습니다: {e}") from e
+    text = runner.task_log(daggen.dag_id_of(pid), run_id, task_id, try_number)
     return {"model_id": model_id, "task_id": task_id, "try_number": try_number, "log": text}

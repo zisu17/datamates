@@ -9,13 +9,12 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from . import airflow_client as af
-from . import daggen, graph, manifest, store
+from . import config, daggen, graph, manifest, runner, store
 
-# 파이프라인 실행 결과는 Airflow + dbt 산출물을 함께 읽어야 해서 비싸다.
+# 파이프라인 실행 결과는 실행기 기록 + dbt 산출물을 함께 읽어야 해서 비싸다.
 # 화면 하나 그리는 동안 여러 라우터가 같은 값을 물으므로 짧게 캐시한다.
 _TTL = 3.0
-_cache: dict[str, Any] = {"at": 0.0, "data": None}
+_cache = config.Scoped(at=0.0, data=None)
 
 # dbt 테스트 이름 → 화면의 검사 유형(설계서 8.1 rule-types)
 QTYPES = {
@@ -51,15 +50,13 @@ def invalidate() -> None:
 
 
 def snapshot(force: bool = False) -> dict[str, Any]:
-    """파이프라인별 최신 실행 + 모델별 실행 결과 + 테스트별 결과."""
+    """파이프라인별 최신 실행 + 모델별 실행 결과."""
     now = time.time()
     if not force and _cache["data"] is not None and now - _cache["at"] < _TTL:
         return _cache["data"]
 
     pipes: list[dict[str, Any]] = []
     node_runs: dict[str, dict[str, Any]] = {}      # model_id → 최근 실행 결과
-    test_results: dict[str, dict[str, Any]] = {}   # test unique_id → 결과
-    airflow_ok = True
 
     all_pipes = store.pipelines()
     owner = graph.ownership(all_pipes)
@@ -67,84 +64,42 @@ def snapshot(force: bool = False) -> dict[str, Any]:
         flow = graph.flow_for(p, all_pipes, owner)
         dag_id = daggen.dag_id_of(p["id"])
         latest = None
-        try:
-            runs = af.dag_runs(dag_id, limit=1)
-            if runs:
-                run_id = runs[0]["dag_run_id"]
-                results = daggen.read_run_results(p["id"], run_id)
-                tis = {t["task_id"]: t for t in af.task_instances(dag_id, run_id)}
-                latest = {"runId": run_id, "status": _run_state(runs[0].get("state")),
-                          "startedAt": runs[0].get("start_date"),
-                          "endedAt": runs[0].get("end_date")}
-                # 읽은 김에 쌓아 둔다. dbt 는 실행 하나의 결과만 파일에 남기므로,
-                # 여기서 누적하지 않으면 다음 실행이 나머지 규칙의 결과를 지운다.
-                keep: list[dict[str, Any]] = []
-                ended = runs[0].get("end_date") or runs[0].get("start_date")
-                for rr in results.values():
-                    if rr.get("resource_type") != "test":
-                        continue
-                    test_results[rr["unique_id"]] = rr
-                    keep.append({
-                        "ruleUid": rr["unique_id"], "runId": run_id,
-                        "modelId": "", "status": _test_state(rr.get("status")),
-                        "failures": rr.get("failures") or 0,
-                        "at": _epoch(ended),
-                    })
-                if keep:
-                    store.rule_results_add(keep)
-                failed_uids = {uid for uid, r2 in results.items()
-                               if r2.get("resource_type") == "test"
-                               and r2.get("status") in ("fail", "error")}
-                entries = manifest.all_entries()
-                for mid in flow["order"]:
-                    task_id = ("build__all" if p["task_mode"] == "single"
-                               else daggen.task_id_of(mid))
-                    ti = tis.get(task_id, {})
-                    rr = results.get(mid, {})
-                    tf = any(t["unique_id"] in failed_uids
-                             for t in entries.get(mid, {}).get("tests", []))
-                    node_runs.setdefault(mid, {
-                        "st": node_state(rr.get("status"), ti.get("state"), tf),
-                        "dur": rr.get("execution_time"),
-                        "rows": rr.get("rows_affected"),
-                        "pipelineId": p["id"], "runId": run_id,
-                        "tryNumber": ti.get("try_number", 1),
-                    })
-        except af.AirflowError:
-            airflow_ok = False      # Airflow 가 없어도 카탈로그·모델 화면은 떠야 한다
-
-        # 일시정지 여부는 Airflow 가 들고 있다. 메타스토어에 따로 두면
-        # Airflow UI 에서 끈 것과 화면이 어긋난다.
-        paused = None
-        next_run = None
-        try:
-            d = af.dag_get(dag_id)
-            if d:
-                paused = bool(d.get("is_paused"))
-                # 다음 예정 시각은 Airflow 가 계산한다(cron·타임존·catchup 반영).
-                # 예약이 아닌 트리거(수동·선행·데이터 이벤트)는 값이 없다 — 정상이다.
-                next_run = d.get("next_dagrun_run_after") or d.get("next_dagrun_logical_date")
-        except af.AirflowError:
-            airflow_ok = False
-
+        runs = runner.dag_runs(dag_id, limit=1)
+        if runs:
+            run_id = runs[0]["dag_run_id"]
+            results = daggen.read_run_results(p["id"], run_id)
+            tis = {t["task_id"]: t for t in runner.task_instances(dag_id, run_id)}
+            latest = {"runId": run_id, "status": _run_state(runs[0].get("state")),
+                      "startedAt": runs[0].get("start_date"),
+                      "endedAt": runs[0].get("end_date")}
+            failed_uids = {uid for uid, r2 in results.items()
+                           if r2.get("resource_type") == "test"
+                           and r2.get("status") in ("fail", "error")}
+            entries = manifest.all_entries()
+            for mid in flow["order"]:
+                task_id = ("build__all" if p["task_mode"] == "single"
+                           else daggen.task_id_of(mid))
+                ti = tis.get(task_id, {})
+                rr = results.get(mid, {})
+                tf = any(t["unique_id"] in failed_uids
+                         for t in entries.get(mid, {}).get("tests", []))
+                node_runs.setdefault(mid, {
+                    "st": node_state(rr.get("status"), ti.get("state"), tf),
+                    "dur": rr.get("execution_time"),
+                    "rows": rr.get("rows_affected"),
+                    "pipelineId": p["id"], "runId": run_id,
+                    "tryNumber": ti.get("try_number", 1),
+                })
+        d = runner.dag_get(dag_id) or {}
         pipes.append({**p, "dagId": dag_id, "cron": daggen.FREQ_CRON.get(p["freq"]),
                       "flow": flow, "latestRun": latest,
                       "status": latest["status"] if latest else "wait",
-                      "paused": paused, "nextRun": next_run,
+                      "paused": d.get("is_paused"), "nextRun": d.get("next_dagrun_run_after"),
                       "modelCount": len(flow["order"])})
 
-    data = {"pipelines": pipes, "nodeRuns": node_runs, "testResults": test_results,
-            "airflowOk": airflow_ok, "at": now}
+    data = {"pipelines": pipes, "nodeRuns": node_runs, "at": now}
     _cache.update(at=now, data=data)
     return data
-
-
-def _test_state(s: str | None) -> str:
-    """dbt 테스트 결과 → 화면 상태. rules() 와 같은 표를 쓴다."""
-    st = (s or "").lower()
-    return ("ok" if st in ("pass", "success")
-            else "warn" if st == "warn"
-            else "err" if st in ("fail", "error") else "unknown")
 
 
 def _when_label(at: float | None) -> str:
@@ -158,18 +113,6 @@ def _when_label(at: float | None) -> str:
         return f"오늘 {d.strftime('%H:%M')}"
     days = (today - d.date()).days
     return "어제" if days == 1 else f"{days}일 전"
-
-
-def _epoch(ts: str | None) -> float:
-    """ISO 시각 → epoch 초. 못 읽으면 지금으로 둔다 — 날짜별 집계의 기준이라
-    비워 두면 그 실행이 통째로 추이에서 빠진다."""
-    if not ts:
-        return time.time()
-    try:
-        from datetime import datetime
-        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return time.time()
 
 
 def _run_state(s: str | None) -> str:
@@ -186,7 +129,7 @@ def _run_state(s: str | None) -> str:
             "running": "run", "queued": "run"}.get(s or "", "wait")
 
 
-# Airflow 태스크 상태 → 화면 상태. (실행 상세 API 도 같은 표를 쓴다)
+# 태스크 상태 → 화면 상태. (실행 상세 API 도 같은 표를 쓴다)
 # upstream_failed 를 «건너뜀» 으로 보는 게 핵심이다 — 그 모델이 실패한 게 아니라
 # 앞이 실패해서 돌지 않은 것이고, 화면은 이 둘을 구분해서 보여준다.
 TASK_STATE = {
@@ -202,13 +145,15 @@ def node_state(dbt_status: str | None, af_state: str | None,
     """모델 노드 하나의 화면 상태. dbt 결과가 있으면 그쪽이 정확하다.
 
     태스크는 성공인데 모델은 error 인 경우(테스트 실패로 이후 SKIP)를
-    Airflow 상태만으로는 구분할 수 없다.
+    태스크 상태만으로는 구분할 수 없다.
 
     test_failed — 그 모델에 매달린 테스트에 실패(fail/error)가 있는가.
     run_results 는 모델과 테스트를 별개 노드로 적어서, 모델 status 만 보면
     테이블 생성이 성공한 모델은 테스트가 깨져도 ok 로 보인다. 그대로 두면
     파이프라인은 빨간데 그걸 실패시킨 모델만 초록으로 남는다.
     """
+    if af_state in ("queued", "running", "up_for_retry"):
+        return TASK_STATE[af_state]      # 다시 도는 중이다. 결과 파일은 아직 지난 시도의 것이다
     if dbt_status in ("error", "fail"):
         return "err"
     if dbt_status == "skipped":
@@ -227,10 +172,9 @@ def rules() -> list[dict[str, Any]]:
     품질 화면이 이 목록 하나를 함께 본다.
     """
     snap = snapshot()
-    # 최근 실행에서 방금 읽은 것 위에, 그전 실행들에서 쌓아 둔 결과를 깐다.
-    # 이렇게 해야 모델 하나만 다시 돌려도 나머지 규칙이 «안 돌았음» 으로 떨어지지 않는다.
+    # dbt 가 돌 때마다 규칙별 결과가 쌓인다(runlog.record). 그중 마지막이 지금 아는 사실이다 —
+    # 파이프라인이든 «다시 검증» 이든 나중에 잰 쪽이 이긴다.
     history = store.rule_results_latest()
-    tr = snap["testResults"]
     entries = manifest.all_entries()
     seen: set[str] = set()
     out: list[dict[str, Any]] = []
@@ -241,15 +185,10 @@ def rules() -> list[dict[str, Any]]:
             if key in seen:
                 continue
             seen.add(key)
-            rr = tr.get(t["unique_id"]) or {}
             hist = history.get(t["unique_id"]) or {}
             if not t.get("enabled", True):
                 status, failures = "unknown", None
-            elif rr:
-                status = _test_state(rr.get("status"))
-                failures = rr.get("failures")
             else:
-                # 이번 실행에는 없지만 지난 실행 결과가 있으면 그것이 마지막으로 아는 사실이다.
                 status = hist.get("status") or "unknown"
                 failures = hist.get("failures")
             qt = qtype_of(t["type"])
@@ -269,9 +208,8 @@ def rules() -> list[dict[str, Any]]:
                 "impact": "", "rows": [],
                 # 언제 잰 결과인가. «실행 전» 은 정말 한 번도 안 돈 규칙에만 쓴다 —
                 # 지난 실행 결과가 있으면 그때 잰 값이라고 말해야 한다.
-                "lastRun": ("최근 실행" if rr
-                            else _when_label(hist.get("at")) if hist else "실행 전"),
-                "measuredAt": (None if rr else hist.get("at")),
+                "lastRun": _when_label(hist.get("at")),
+                "measuredAt": hist.get("at"),
                 "firstSeen": "—",
                 "pipelineId": (snap["nodeRuns"].get(e["id"]) or {}).get("pipelineId"),
                 "singular": t.get("singular", False),

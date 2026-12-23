@@ -50,6 +50,8 @@ function settingsModal() {
   const r = R();
   const h = `<div class="modal-h"><span class="modal-t">환경 설정</span><button class="iconbtn sp" data-close>${ic('x')}</button></div>
     <div class="modal-b"><div class="frm">
+      ${TENANTS.length > 1 ? `<label class="fr"><span class="fr-l">데이터셋</span>
+        <select class="inp" id="stDs">${TENANTS.map(x => `<option value="${esc(x.catalog)}" ${x.catalog === CATALOG ? 'selected' : ''}>${esc(x.name)} (${esc(x.catalog)})</option>`).join('')}</select></label>` : ''}
       <div class="fr"><span class="fr-l">기본 실행 환경</span>
         <select class="inp" id="stEnv">${Object.entries(ENVS).map(([k, v]) => `<option value="${k}" ${S.env === k ? 'selected' : ''}>${v.label}</option>`).join('')}</select></div>
       <div class="fr"><span class="fr-l">알림</span>
@@ -59,7 +61,11 @@ function settingsModal() {
     </div></div>
     <div class="modal-f"><button class="btn sp" data-close>취소</button><button class="btn pri" id="stOk">저장</button></div>`;
   const { m, close } = modal(h, { sm: true });
-  $('#stOk', m).onclick = () => { S.env = $('#stEnv', m).value; close(); render(); toast('환경 설정을 저장했습니다.'); };
+  $('#stOk', m).onclick = () => {
+    const ds = $('#stDs', m) && $('#stDs', m).value;
+    S.env = $('#stEnv', m).value; close(); render(); toast('환경 설정을 저장했습니다.');
+    if (ds && ds !== CATALOG) metaGo(() => openCatalog(ds));      // 고치던 내용이 있으면 먼저 묻는다
+  };
 }
 /* 도움말 — 4개 메뉴 기준 */
 HELP.modeling = { t: '데이터 모델링', items: [

@@ -22,8 +22,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Body, UploadFile
 from pydantic import BaseModel, Field
 
-from .. import airflow_client as af
-from .. import daggen, ingest, ingestdag, manifest, state, store
+from .. import config, daggen, ingest, manifest, runner, state, store
 from ..errors import ApiError, not_found
 
 router = APIRouter(tags=["ingest"])
@@ -75,7 +74,7 @@ def _target_conflict(target: str, job_id: str | None) -> None:
     owner = store.ingest_by_target(target)
     if owner and owner["id"] != job_id:
         raise ApiError("CONFLICT",
-                       f"{ingest.RAW_SCHEMA}.{target} 은(는) 수집 작업 {owner['name']} 이(가) "
+                       f"{config.RAW_SCHEMA}.{target} 은(는) 수집 작업 {owner['name']} 이(가) "
                        f"이미 적재하고 있습니다. "
                        f"한 테이블의 적재는 수집 작업 하나만 맡습니다.",
                        status=409)
@@ -98,7 +97,7 @@ def _users_block(target: str, verb: str) -> None:
     users = list(entry.get("downstream") or [])
     if users:
         raise ApiError("MODEL_IN_USE",
-                       f"{', '.join(users[:5])} 이(가) {ingest.RAW_SCHEMA}.{target} 을(를) "
+                       f"{', '.join(users[:5])} 이(가) {config.RAW_SCHEMA}.{target} 을(를) "
                        f"사용 중이므로 {verb} 수 없습니다. 모델에서 참조를 먼저 해제해 주세요.")
 
 
@@ -206,7 +205,7 @@ def _change_note(before: dict[str, Any], after: dict[str, Any]) -> str:
     if before.get("name") != after.get("name"):
         parts.append(f"이름 변경 → {after.get('name')}")
     if before.get("target") != after.get("target"):
-        parts.append(f"적재 대상 변경 → {ingest.RAW_SCHEMA}.{after.get('target')}")
+        parts.append(f"적재 대상 변경 → {config.RAW_SCHEMA}.{after.get('target')}")
 
     bn = [c.get("name") for c in (before.get("columns") or [])]
     an = [c.get("name") for c in (after.get("columns") or [])]
@@ -245,10 +244,10 @@ def _change_note(before: dict[str, Any], after: dict[str, Any]) -> str:
 
 
 def _view(job: dict[str, Any]) -> dict[str, Any]:
-    """화면이 쓰는 모양. 예약 상태·다음 실행·최근 실행은 Airflow 가 원천이다."""
+    """화면이 쓰는 모양. 예약 상태·다음 실행·최근 실행은 실행기(runner)가 안다."""
     out = dict(_mask(job))
-    out["phys"] = f"{ingest.RAW_SCHEMA}.{job['target']}"
-    out["dagId"] = ingestdag.dag_id_of(job["id"])
+    out["phys"] = f"{config.RAW_SCHEMA}.{job['target']}"
+    out["dagId"] = daggen.dag_id_of(job["id"])
     out["version"] = store.ingest_version_last(job["id"])
     out["dedupe"] = job.get("dedupe") or ""
     # 자격증명은 참조만 저장한다. 화면이 이름·만료일을 보여주려면 매번 따로
@@ -264,19 +263,11 @@ def _view(job: dict[str, Any]) -> dict[str, Any]:
     out["nextRun"] = None
     out["lastRun"] = None
     if job["kind"] == "api":
-        try:
-            dag = af.dag_get(out["dagId"])
-        except af.AirflowError:
-            dag = None
+        dag = runner.dag_get(out["dagId"])
         if dag:
-            out["paused"] = bool(dag.get("is_paused"))
-            out["nextRun"] = dag.get("next_dagrun_run_after")
-        # 목록에서 바로 성공·실패를 보려면 최근 실행 한 건이 필요하다. 화면이
-        # 작업마다 따로 물으면 목록을 그릴 때 왕복이 개수만큼 늘어난다.
-        try:
-            runs = af.dag_runs(out["dagId"], limit=1)
-        except af.AirflowError:
-            runs = []
+            out["paused"] = dag["is_paused"]
+            out["nextRun"] = dag["next_dagrun_run_after"]
+        runs = runner.dag_runs(out["dagId"], limit=1)
         if runs:
             out["lastRun"] = _run_view(runs[0])
     return out
@@ -362,7 +353,8 @@ def update_job(job_id: str, body: JobIn) -> dict[str, Any]:
     if not job:
         raise not_found("수집 작업")
 
-    fields = body.model_dump(exclude_none=True)
+    # 보내지 않은 항목은 그대로 둔다. exclude_none 만으로는 기본값(빈 이름·빈 대상)이 실려 와 기존 값을 지운다.
+    fields = body.model_dump(exclude_unset=True, exclude_none=True)
     if "config" in fields:
         fields["config"] = _keep_secrets(fields["config"], job.get("config"))
     target = fields.get("target") or job["target"]
@@ -405,13 +397,9 @@ def delete_job(job_id: str) -> dict[str, Any]:
     # 메타스토어를 먼저 지우면 되돌릴 수 없는 쪽만 사라진다.
     ingest.sync_sources([j for j in store.ingest_jobs() if j["id"] != job_id])
     store.ingest_delete(job_id)
-    ingestdag.remove(job_id)
-    try:
-        af.dag_delete(ingestdag.dag_id_of(job_id))
-    except af.AirflowError:
-        pass                      # DAG 이 아직 등록 전이면 지울 것도 없다
+    runner.dag_delete(daggen.dag_id_of(job_id))
     state.invalidate()
-    return {"ok": True, "note": f"{ingest.RAW_SCHEMA}.{job['target']} 테이블은 남아 있습니다."}
+    return {"ok": True, "note": f"{config.RAW_SCHEMA}.{job['target']} 테이블은 남아 있습니다."}
 
 
 def _save(job: dict[str, Any], others: list[dict[str, Any]]) -> dict[str, Any]:
@@ -422,61 +410,22 @@ def _save(job: dict[str, Any], others: list[dict[str, Any]]) -> dict[str, Any]:
     아는 상태가 된다. 되돌릴 수 있는 쪽(파일)을 먼저 시험하고, 되돌릴 수
     없는 쪽(저장)을 마지막에 한다.
 
-    DAG 은 API 수집만 만든다. 파일 수집은 파일이 도착하는 순간이 곧 실행
+    예약은 API 수집만 있다. 파일 수집은 파일이 도착하는 순간이 곧 실행
     시점이라 예약이라는 개념이 없다 — 올릴 때 그 자리에서 적재한다.
     """
     ingest.sync_sources(others + [job])
     saved = store.ingest_upsert(job["id"], job)
     if saved["kind"] == "api":
-        ingestdag.write(saved)
-        _autostart(saved)
-    else:
-        ingestdag.remove(saved["id"])
+        runner.register(daggen.dag_id_of(saved["id"]))
     state.invalidate()
     return saved
-
-
-def _autostart(job: dict[str, Any]) -> None:
-    """예약 수집은 저장하자마자 깨운다.
-
-    Airflow 는 새 DAG 을 정지 상태로 만든다(dags_are_paused_at_creation=True).
-    그대로 두면 「매시 정각」으로 저장해도 정각이 와서 아무 일이 없다 — 화면은
-    예약이라고 적어 두고 실제로는 멈춰 있는 상태다.
-
-    수동 실행은 건드리지 않는다. 그건 「지금 실행」이 누를 때 깨운다.
-    이미 있는 작업을 수정할 때 사용자가 일부러 멈춰 둔 것을 되살리지 않도록,
-    **아직 Airflow 가 모르는 새 DAG 일 때만** 깨운다.
-
-    **응답을 붙잡지 않는다.** DAG 프로세서가 파일을 읽는 데 15초쯤 걸리는데
-    그동안 저장 버튼이 멈춰 있으면 안 된다. 뒤에서 기다렸다 켠다.
-    """
-    if (job.get("trigger_type") or "manual") != "schedule":
-        return
-    dag_id = ingestdag.dag_id_of(job["id"])
-    try:
-        if af.dag_get(dag_id):
-            return                    # 이미 아는 DAG — 일시정지 상태는 사용자 것이다
-    except af.AirflowError:
-        return
-
-    def run() -> None:
-        for _ in range(30):           # DAG 프로세서가 파일을 읽을 때까지 (최대 30초)
-            time.sleep(1)
-            try:
-                if af.dag_get(dag_id):
-                    af.dag_unpause(dag_id)
-                    return
-            except af.AirflowError:
-                return
-
-    threading.Thread(target=run, daemon=True).start()
 
 
 # ---------------------------------------------------------------- 실행
 
 @router.post("/ingest/jobs/{job_id}/runs")
 def trigger_run(job_id: str) -> dict[str, Any]:
-    """수동 실행 — DAG 을 깨운다. 실제 적재는 DAG 이 /execute 로 시킨다."""
+    """수동 실행 — 실행기에 맡기고 바로 돌아온다."""
     job = store.ingest_get(job_id)
     if not job:
         raise not_found("수집 작업")
@@ -484,13 +433,8 @@ def trigger_run(job_id: str) -> dict[str, Any]:
         raise ApiError("INVALID_ARGUMENT",
                        "파일 커넥터는 업로드 시 적재됩니다. 파일 업로드를 사용해 주세요.")
 
-    dag_id = ingestdag.dag_id_of(job_id)
-    try:
-        af.dag_unpause(dag_id)
-        run = af.trigger(dag_id)
-    except af.AirflowError as e:
-        raise ApiError("UPSTREAM_UNAVAILABLE",
-                       f"수집 실행을 시작하지 못했습니다. {e}", status=503) from e
+    dag_id = daggen.dag_id_of(job_id)
+    run = runner.trigger(dag_id)
     return {"runId": run.get("dag_run_id"), "dagId": dag_id}
 
 
@@ -499,18 +443,15 @@ def list_runs(job_id: str, limit: int = 20) -> dict[str, Any]:
     job = store.ingest_get(job_id)
     if not job:
         raise not_found("수집 작업")
-    try:
-        runs = af.dag_runs(ingestdag.dag_id_of(job_id), limit=limit)
-    except af.AirflowError:
-        runs = []
+    runs = runner.dag_runs(daggen.dag_id_of(job_id), limit=limit)
     return {"items": [_run_view(r) for r in runs]}
 
 
 @router.get("/ingest/jobs/{job_id}/runs/{run_id}/log")
 def run_log(job_id: str, run_id: str, try_number: int = 1) -> dict[str, Any]:
-    """실행 한 건의 로그. Airflow 태스크 로그를 그대로 돌려준다.
+    """실행 한 건의 로그.
 
-    수집 DAG 은 태스크가 하나(적재 호출)뿐이라 어느 태스크인지 고를 필요가 없다.
+    수집은 태스크가 하나뿐이라 어느 태스크인지 고를 필요가 없다.
     적재는 API 가 하므로 이 로그에 «적재 결과» 줄과 실패 사유가 함께 남는다.
     """
     job = store.ingest_get(job_id)
@@ -518,41 +459,16 @@ def run_log(job_id: str, run_id: str, try_number: int = 1) -> dict[str, Any]:
         raise not_found("수집 작업")
     if job["kind"] != "api":
         raise ApiError("INVALID_ARGUMENT", "파일 수집은 예약 실행 로그가 없습니다.")
-    try:
-        text = af.task_log(ingestdag.dag_id_of(job_id), run_id,
-                           ingestdag.task_id_of(job["target"]), try_number)
-    except af.AirflowError as e:
-        raise ApiError("UPSTREAM_UNAVAILABLE",
-                       f"로그를 가져오지 못했습니다: {e}", status=503) from e
+    text = runner.task_log(daggen.dag_id_of(job_id), run_id, daggen.ingest_task_id(job["target"]), try_number)
     return {"runId": run_id, "try_number": try_number, "log": text}
-
-
-@router.post("/ingest/jobs/{job_id}/execute")
-def execute(job_id: str) -> dict[str, Any]:
-    """실제 적재. 수집 DAG 이 부른다 — 화면이 직접 부르지는 않는다.
-
-    적재 코드(ingest.py)가 이 프로세스에만 있어서 실행이 여기서 일어난다.
-    Airflow 는 언제 돌릴지와 겹치지 않게 잡아두는 일, 그리고 끝났다는
-    Asset 이벤트를 내는 일을 맡는다.
-    """
-    job = store.ingest_get(job_id)
-    if not job:
-        raise not_found("수집 작업")
-    if job["kind"] != "api":
-        raise ApiError("INVALID_ARGUMENT", "파일 수집은 예약 실행 대상이 아닙니다.")
-
-    started = time.time()
-    result = ingest.run_job(job)
-    result["elapsed"] = round(time.time() - started, 2)
-    return result
 
 
 @router.post("/ingest/jobs/{job_id}/upload")
 async def upload(job_id: str, file: UploadFile) -> dict[str, Any]:
     """파일 수집 실행 — 올린 파일을 그 자리에서 적재한다.
 
-    파일 도착은 예약이 아니라 사건이라 DAG 을 거치지 않는다. 대신 적재가
-    끝나면 Asset 이벤트를 직접 낸다 — 원천 CSV 다시 적재와 같은 방식이다.
+    파일 도착은 예약이 아니라 사건이라 실행기를 거치지 않는다. 대신 적재가
+    끝나면 데이터 이벤트를 직접 낸다 — 원천 CSV 다시 적재와 같은 방식이다.
     """
     job = store.ingest_get(job_id)
     if not job:
@@ -571,10 +487,7 @@ async def upload(job_id: str, file: UploadFile) -> dict[str, Any]:
     result["filename"] = file.filename
 
     if result["rows"]:
-        try:
-            result["notified"] = af.asset_event(daggen.model_asset_uri(job["target"]))
-        except af.AirflowError:
-            result["notified"] = False
+        result["notified"] = runner.data_event(job["target"])
     state.invalidate()
     return result
 
@@ -586,9 +499,4 @@ def set_paused(job_id: str, paused: bool = Body(embed=True)) -> dict[str, Any]:
     job = store.ingest_get(job_id)
     if not job:
         raise not_found("수집 작업")
-    try:
-        dag = af.dag_set_paused(ingestdag.dag_id_of(job_id), paused)
-    except af.AirflowError as e:
-        raise ApiError("UPSTREAM_UNAVAILABLE",
-                       f"예약 상태를 변경하지 못했습니다. {e}", status=503) from e
-    return {"paused": bool(dag.get("is_paused"))}
+    return {"paused": runner.dag_set_paused(daggen.dag_id_of(job_id), paused)["is_paused"]}

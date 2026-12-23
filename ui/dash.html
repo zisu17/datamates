@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ko" data-service="analytics"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>대시보드</title>
+<link rel="stylesheet" href="ds/tokens.css"><link rel="stylesheet" href="ds/components.css"><link rel="stylesheet" href="app.css">
+<!-- 데이터 분석 화면(b53)의 상자 안에 뜨는 대시보드. 제목·새로고침·편집 버튼은 b53 이 갖고 있다.
+     주소: dash.html?id=<대시보드>&catalog=<데이터셋>[&edit=1] -->
+<style>
+html,body{overflow:auto;background:var(--bg)}
+/* 앱 틀(app.css #app)은 창 높이에 고정하고 넘치는 것을 자른다. 대시보드는 차트가 길어지면 이 문서가 스크롤해야 한다. */
+#app{display:block;height:auto;min-height:100vh;overflow:visible}
+.d-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;padding:20px}
+.d-card{min-width:0;border:1px solid var(--line);border-radius:var(--r-l);background:var(--surface);display:flex;flex-direction:column}
+.d-card.wide{grid-column:1/-1}
+.d-h{display:flex;align-items:center;gap:6px;min-height:44px;padding:0 8px 0 16px;font-size:var(--fs-strong);font-weight:var(--fw-semi);color:var(--ink)}
+.d-h span{flex:1;min-width:0}.d-b{height:300px;padding:0 12px 12px}.d-b.tb{overflow:auto;padding:0}
+.d-b table{width:100%;border-collapse:collapse;font-size:var(--fs-sm)}
+.d-b th{position:sticky;top:0;background:var(--surface-2);text-align:left;font-weight:var(--fw-med);color:var(--muted)}
+.d-b th,.d-b td{padding:8px 16px;border-bottom:1px solid var(--line);white-space:nowrap}.d-b td.n{text-align:right;font-variant-numeric:tabular-nums}
+.d-msg{padding:48px 20px;text-align:center;color:var(--muted);font-size:var(--fs-body)}
+.d-edit{display:flex;gap:8px;align-items:center;padding:16px 20px 0}.d-edit .inp{flex:1;max-width:420px}
+</style></head><body>
+<div id="app"><div class="d-msg">불러오는 중…</div></div>
+<script src="vendor/echarts.min.js"></script><script src="js/chart.js"></script>
+<script>
+'use strict';
+const Q = new URLSearchParams(location.search), ID = Q.get('id'), EDIT = Q.get('edit') === '1', app = document.getElementById('app');
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const call = async (path, opts = {}) => {
+  const r = await fetch('/api/v1/analytics' + path, { ...opts, headers: { ...opts.headers, 'X-Catalog': Q.get('catalog') || '' } }), b = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(b.message || `요청이 실패했습니다 (HTTP ${r.status})`);
+  return b;
+};
+let D = null, charts = [];
+
+function draw() {
+  charts.forEach(c => c && c.dispose()); charts = []; app.innerHTML = '';
+  if (EDIT) {
+    const bar = document.createElement('div'); bar.className = 'd-edit';
+    bar.innerHTML = `<input class="inp" aria-label="대시보드 이름" value="${esc(D.title)}"><button class="btn">취소</button><button class="btn pri">저장</button>`;
+    const [no, ok] = bar.querySelectorAll('button'), name = bar.querySelector('input');
+    name.oninput = () => { D.title = name.value; };
+    no.onclick = () => done(false);
+    ok.onclick = async () => {
+      try {
+        await call('/dashboards/' + ID, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: D.title, items: D.items.map(x => ({ id: x.id, wide: x.wide })) }) });
+        done(true);
+      } catch (e) { alert(e.message); }
+    };
+    app.appendChild(bar);
+  }
+  if (!D.items.length) { app.insertAdjacentHTML('beforeend', '<div class="d-msg">차트가 없습니다. 새 분석에서 이 대시보드에 추가하세요.</div>'); return; }
+  const g = document.createElement('div'); g.className = 'd-grid'; app.appendChild(g);
+  D.items.forEach((it, i) => {
+    const c = document.createElement('section'); c.className = 'd-card' + (it.wide || D.items.length === 1 ? ' wide' : '');
+    c.innerHTML = `<div class="d-h"><span class="trunc">${esc(it.name)}</span>${EDIT ? `
+      <button class="btn sm" data-a="up" ${i ? '' : 'disabled'} aria-label="앞으로">←</button>
+      <button class="btn sm" data-a="down" ${i < D.items.length - 1 ? '' : 'disabled'} aria-label="뒤로">→</button>
+      <button class="btn sm" data-a="wide">${it.wide ? '좁게' : '넓게'}</button>
+      <button class="btn sm" data-a="del">제거</button>` : ''}</div><div class="d-b"></div>`;
+    c.querySelectorAll('[data-a]').forEach(b => b.onclick = () => {
+      const a = b.dataset.a, L = D.items;
+      if (a === 'wide') it.wide = !it.wide;
+      else { L.splice(i, 1); if (a !== 'del') L.splice(i + (a === 'up' ? -1 : 1), 0, it); }
+      draw();
+    });
+    g.appendChild(c);
+    const b = c.querySelector('.d-b');
+    if (it.error) b.innerHTML = `<div class="d-msg">${esc(it.error)}</div>`;
+    else if (!it.rows.length) b.innerHTML = '<div class="d-msg">조회 결과가 없습니다.</div>';
+    else if (it.viz === 'table') {
+      b.classList.add('tb');
+      b.innerHTML = `<table><thead><tr>${it.headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${it.rows.map(r =>
+        `<tr>${r.map(v => `<td class="${typeof v === 'number' ? 'n' : ''}">${esc(chartFmt(v))}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+    } else charts.push(drawChart(b, it));
+  });
+}
+/* 편집이 끝나면 바깥 화면(b53)이 목록과 이 상자를 새로 연다 */
+const done = saved => parent !== window ? parent.postMessage({ dash: +ID, saved }, location.origin) : location.replace('dash.html?id=' + ID);
+addEventListener('resize', () => charts.forEach(c => c && c.resize()));
+call(`/dashboards/${ID}/charts`).then(d => { D = d; draw(); }).catch(e => { app.innerHTML = `<div class="d-msg">${esc(e.message)}</div>`; });
+</script></body></html>

@@ -17,9 +17,9 @@ from typing import Any
 
 from ruamel.yaml import YAML
 
-from . import manifest
-from .config import (AUTHORED_SUBDIR, DBT_BIN, DBT_DIR, DBT_PROJECT_NAME, RAW_SCHEMA,
-                     MODELS_DIR, TARGET_DIR, dbt_env)
+from . import config, manifest
+from . import warehouse
+from .config import AUTHORED_SUBDIR, DBT_CMD, dbt_env
 
 _yaml = YAML()
 _yaml.preserve_quotes = True
@@ -48,10 +48,17 @@ def check_name(name: str) -> None:
 # ---------------------------------------------------------------- dbt 실행
 
 def run_dbt(args: list[str], timeout: int = 900) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [str(DBT_BIN), *args],
-        cwd=DBT_DIR, env=dbt_env(), capture_output=True, text=True, timeout=timeout,
-    )
+    """dbt 를 한 번 돌린다. 창고에 쓰는 명령은 다른 쓰기가 끝나기를 기다리고, 결과를 이력에 남긴다."""
+    def go() -> subprocess.CompletedProcess[str]:
+        return subprocess.run([*DBT_CMD, *args], cwd=config.DBT_DIR, env=dbt_env(), capture_output=True,
+                              text=True, encoding="utf-8", timeout=timeout)
+    if args[0] == "parse":
+        return go()
+    from . import runlog
+    with warehouse.WRITE:
+        out = go()
+        runlog.record(config.TARGET_DIR / "run_results.json")
+    return out
 
 
 def reparse() -> None:
@@ -72,8 +79,8 @@ def model_sql_path(model_id: str) -> Path:
     """모델의 .sql 경로. 기존 모델은 manifest 가 알려주고, 새 모델은 규약 위치에 만든다."""
     e = manifest.get(model_id)
     if e and e.get("path"):
-        return DBT_DIR / e["path"]
-    return MODELS_DIR / AUTHORED_SUBDIR / f"{model_id}.sql"
+        return config.DBT_DIR / e["path"]
+    return config.MODELS_DIR / AUTHORED_SUBDIR / f"{model_id}.sql"
 
 
 def _patch_path(model_id: str) -> Path:
@@ -87,7 +94,7 @@ def _patch_path(model_id: str) -> Path:
     if e and e.get("patch_path"):
         # 형식: "analytics://models/staging/_staging__models.yml"
         rel = e["patch_path"].split("://", 1)[-1]
-        return DBT_DIR / rel
+        return config.DBT_DIR / rel
     return model_sql_path(model_id).parent / "_datamates__models.yml"
 
 
@@ -111,12 +118,27 @@ def _dump_yml(path: Path, data: dict[str, Any]) -> None:
 
 # 데이터 수집이 만든 raw 테이블을 dbt 에 알리는 파일. 통째로 생성물이라
 # 사람이 고치지 않는다 — 수집 작업을 저장할 때마다 다시 쓴다.
-SOURCES_PATH = MODELS_DIR / "_ingested__sources.yml"
+def _sources_path() -> Path:
+    return config.MODELS_DIR / "_ingested__sources.yml"
+
 
 # 수집이 만든 테이블을 묶는 dbt source 이름. 모델은 source('raw', '<테이블>') 로 부른다.
-# 실제로 사는 스키마는 RAW_SCHEMA(설정값)다 — 이름과 스키마를 따로 두는 이유는
+# 실제로 사는 스키마는 config.RAW_SCHEMA(설정값)다 — 이름과 스키마를 따로 두는 이유는
 # dbt 프로젝트가 같은 스키마에 손으로 쓴 source 를 이미 둘 수 있어서다(예: bronze).
 SOURCE_NAME = "raw"
+
+
+def _sources_in_use(owned: set[str]) -> list[dict[str, Any]]:
+    """파일에 적혀 있고 모델이 쓰는데, 맡은 커넥터가 없는 원천."""
+    if not _sources_path().exists():
+        return []
+    entries = manifest.all_entries()
+    out = []
+    for s in (_yaml.load(_sources_path().read_text(encoding="utf-8")) or {}).get("sources") or []:
+        for x in s.get("tables") or []:
+            if x["name"] not in owned and (entries.get(x["name"]) or {}).get("downstream"):
+                out.append({"name": x["name"], "description": x.get("description"), "columns": x.get("columns")})
+    return out
 
 
 def write_sources(tables: list[dict[str, Any]]) -> None:
@@ -124,11 +146,13 @@ def write_sources(tables: list[dict[str, Any]]) -> None:
 
     source 로 등록해야 모델이 source('raw', 'raw_orders') 로 참조할 수 있고,
     manifest 에 들어가면서 카탈로그·계보 화면에 원천으로 나타난다.
-    수집이 만든 테이블만 적는다 — 목록이 비면 파일을 지운다.
+    수집이 만든 테이블만 적는다 — 목록이 비면 파일을 지운다. 다만 데이터셋 폴더에 함께 온 원천은
+    커넥터를 아직 등록하지 않았어도 모델이 쓰는 동안 남긴다. 지우면 프로젝트 전체가 읽히지 않는다.
     """
+    tables = [*tables, *_sources_in_use({t["name"] for t in tables})]
     if not tables:
-        if SOURCES_PATH.exists():
-            SOURCES_PATH.unlink()
+        if _sources_path().exists():
+            _sources_path().unlink()
         return
     entries = []
     for t in sorted(tables, key=lambda x: x["name"]):
@@ -139,12 +163,12 @@ def write_sources(tables: list[dict[str, Any]]) -> None:
         if cols:
             e["columns"] = cols
         entries.append(e)
-    _dump_yml(SOURCES_PATH, {
+    _dump_yml(_sources_path(), {
         "version": 2,
         "sources": [{
             "name": SOURCE_NAME,
             "description": "데이터 수집이 적재한 원천 테이블. 이 파일은 자동 생성됩니다.",
-            "schema": RAW_SCHEMA,
+            "schema": config.RAW_SCHEMA,
             "tables": entries,
         }],
     })
@@ -176,7 +200,7 @@ def write_model(model_id: str, *, sql: str | None = None, description: str | Non
         sql_path.parent.mkdir(parents=True, exist_ok=True)
         body = sql if sql.endswith("\n") else sql + "\n"
         sql_path.write_text(body)
-        touched.append(str(sql_path.relative_to(DBT_DIR)))
+        touched.append(str(sql_path.relative_to(config.DBT_DIR)))
 
     if any(v is not None for v in (description, materialized, tags, columns)):
         yml_path = _patch_path(model_id)
@@ -212,7 +236,7 @@ def write_model(model_id: str, *, sql: str | None = None, description: str | Non
                     target.setdefault("meta", {})["label"] = col["label"]
 
         _dump_yml(yml_path, data)
-        touched.append(str(yml_path.relative_to(DBT_DIR)))
+        touched.append(str(yml_path.relative_to(config.DBT_DIR)))
 
     return {"touched": touched}
 
@@ -235,20 +259,20 @@ def delete_model(model_id: str) -> dict[str, Any]:
             f"{', '.join(e['downstream'])}. 먼저 정리해 주세요.")
 
     touched: list[str] = []
-    sql_path = DBT_DIR / e["path"]
+    sql_path = config.DBT_DIR / e["path"]
     if sql_path.exists():
         sql_path.unlink()
-        touched.append(str(sql_path.relative_to(DBT_DIR)))
+        touched.append(str(sql_path.relative_to(config.DBT_DIR)))
 
     if e.get("patch_path"):
-        yml_path = DBT_DIR / e["patch_path"].split("://", 1)[-1]
+        yml_path = config.DBT_DIR / e["patch_path"].split("://", 1)[-1]
         if yml_path.exists():
             data = _load_yml(yml_path)
             before = len(data["models"])
             data["models"] = [m for m in data["models"] if m.get("name") != model_id]
             if len(data["models"]) != before:
                 _dump_yml(yml_path, data)
-                touched.append(str(yml_path.relative_to(DBT_DIR)))
+                touched.append(str(yml_path.relative_to(config.DBT_DIR)))
 
     return {"touched": touched}
 
@@ -332,7 +356,7 @@ def add_test(model_id: str, col: str, qtype: str, severity: str,
     tests.append(node)
 
     _dump_yml(yml_path, data)
-    return {"touched": [str(yml_path.relative_to(DBT_DIR))],
+    return {"touched": [str(yml_path.relative_to(config.DBT_DIR))],
             "dbt_test": spec["dbt"], "model": model_id, "col": col}
 
 
@@ -382,7 +406,7 @@ def update_test(model_id: str, rule_id: str, *, severity: str | None = None,
             body.pop("config", None)
         tests[i] = {dbt_name: body} if body else dbt_name
         _dump_yml(yml_path, data)
-        return {"touched": [str(yml_path.relative_to(DBT_DIR))]}
+        return {"touched": [str(yml_path.relative_to(config.DBT_DIR))]}
     raise KeyError(rule_id)
 
 
@@ -408,14 +432,14 @@ def remove_test(model_id: str, rule_id: str) -> dict[str, Any]:
     else:
         target.pop("data_tests", None)
     _dump_yml(yml_path, data)
-    return {"touched": [str(yml_path.relative_to(DBT_DIR))]}
+    return {"touched": [str(yml_path.relative_to(config.DBT_DIR))]}
 
 
 def read_sql(model_id: str) -> str:
     e = manifest.get(model_id)
     if not e:
         raise KeyError(model_id)
-    path = DBT_DIR / e["path"]
+    path = config.DBT_DIR / e["path"]
     return path.read_text() if path.exists() else ""
 
 
@@ -424,5 +448,5 @@ def compiled_sql(model_id: str) -> str | None:
     e = manifest.get(model_id)
     if not e:
         raise KeyError(model_id)
-    path = TARGET_DIR / "compiled" / DBT_PROJECT_NAME / e["path"]
+    path = config.TARGET_DIR / "compiled" / config.DBT_PROJECT_NAME / e["path"]
     return path.read_text() if path.exists() else None

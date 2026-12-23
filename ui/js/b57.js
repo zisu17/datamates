@@ -324,13 +324,16 @@
 
   const cnAuthLabel = (j) => AUTH_LABEL[(j.kind === 'api' && ((j.config || {}).auth || {}).kind) || ''] || '없음';
 
-  /* 표 한 칸에 들어가는 연결 확인 결과. 긴 설명은 title 과 상세 패널이 맡는다. */
-  function cnCheckCell(j) {
-    if (CHECKING && CHECKING.id === j.id) return '<span class="cn-mute">확인 중…</span>';
+  /* 목록은 연결 확인을 아이콘 하나로 말한다 — 모양이 달라 색을 못 봐도 가린다. 언제 확인했는지와 긴 설명은
+     title 과 상세 패널이 맡는다. 적재 방식 · 인증 · 사용처도 상세에만 둔다. */
+  function cnCheckIcon(j) {
     const c = CHECK[j.id];
-    if (!c || c.state === 'skip') return '<span class="cn-mute">미확인</span>';
-    if (c.state === 'err') return `<span class="cn-bad" title="${esc(c.msg)}">${esc(c.at)} 응답 없음</span>`;
-    return `<span class="cn-mute">${esc(c.at)} ${c.state === 'empty' ? '자료 없음' : '정상'}</span>`;
+    const [icon, cls, t] = CHECKING && CHECKING.id === j.id ? ['clock', 'cn-mute', '연결 확인 중']
+      : !c || c.state === 'skip' ? ['minus', 'cn-mute', '연결 미확인']
+      : c.state === 'err' ? ['xc', 'cn-bad', `${c.at} 응답 없음 — ${c.msg}`]
+      : c.state === 'empty' ? ['info', 'cn-mute', `${c.at} 연결 정상 · 자료 없음`]
+      : ['checkc', 'cn-good', `${c.at} 연결 정상`];
+    return `<span class="cn-ck ${cls}" role="img" title="${esc(t)}" aria-label="${esc(t)}">${ic(icon)}</span>`;
   }
 
   function cnUse(j) {
@@ -342,11 +345,9 @@
     const tr = el(`<tr class="${S.openIng === j.id ? 'is-selected' : ''}">
       <td class="wc-table__check"><input type="checkbox" aria-label="${esc(j.name)} 선택" ${S.cnPick[j.id] ? 'checked' : ''}></td>
       <td><button class="cn-nm" title="${esc(j.name)}"><i>${ic(ckOf(j).icon)}</i><b>${esc(j.name)}</b></button></td>
+      <td class="wc-table__center">${cnCheckIcon(j)}</td>
       <td class="mono" title="${esc(j.phys)}">${esc(j.phys)}</td>
-      <td>${esc(LOAD_MODE[j.mode] || j.mode)} · 컬럼 ${(j.columns || []).length}개</td>
-      <td class="cn-mute">${esc(cnAuthLabel(j))}</td>
-      <td>${cnCheckCell(j)}</td><td>${cnRunLine(j, true)}</td>
-      <td class="cn-mute">${esc(cnUse(j))}</td><td>${cnBadge(cnState(j))}</td></tr>`);
+      <td>${cnRunLine(j, true)}</td><td>${cnBadge(cnState(j))}</td></tr>`);
     $('input', tr).onchange = (e) => {
       if (e.target.checked) S.cnPick[j.id] = true; else delete S.cnPick[j.id];
       render();
@@ -463,8 +464,8 @@
       return main;
     }
 
-    const t = qTable([{ check: true }, { label: '커넥터', w: 160 }, { label: '적재 대상' }, { label: '적재 방식', w: 140 }, { label: '인증', w: 84 },
-      { label: '연결 확인', w: 130 }, { label: '최근 실행', w: 180 }, { label: '사용처', w: 150 }, { label: '상태', w: 100 }], 'compact', true);
+    const t = qTable([{ check: true }, { label: '커넥터' }, { label: '연결', w: 56 }, { label: '적재 대상' },
+      { label: '최근 실행', w: 200 }, { label: '상태', w: 110 }], 'compact', true);
     t.classList.add('q-flushtable', 'cn-tb', 'wc-table--clickable');
     const all = shown.every(j => S.cnPick[j.id]);
     const allBox = el(`<input type="checkbox" aria-label="보이는 커넥터 모두 선택" ${all ? 'checked' : ''}>`);
@@ -474,7 +475,7 @@
     CKINDS.forEach(kind => {
       const items = shown.filter(j => j.kind === kind).sort((a, b) => a.name.localeCompare(b.name));
       if (!items.length) return;
-      qBody(t).appendChild(el(`<tr class="cn-grp"><td></td><td colspan="8">${CK[kind].label} <span>${items.length}개</span></td></tr>`));
+      qBody(t).appendChild(el(`<tr class="cn-grp"><td></td><td colspan="5">${CK[kind].label} <span>${items.length}개</span></td></tr>`));
       items.forEach(j => qBody(t).appendChild(cnRow(j)));
     });
     card.appendChild(t);

@@ -1,11 +1,10 @@
-/* ── b58 — 메타 관리: 지표와 모델 설명 ──
+/* ── b58 — 메타데이터 관리: 지표와 모델 설명 ──
    역할은 이렇게 나눈다.
    - 모델(테이블)은 데이터맵에서 만들고 고친다. SQL·컬럼은 여기서 바꾸지 않는다.
    - 그 모델의 «뜻» — 설명과 지표 — 은 여기서만 적는다. 데이터맵은 보여 주기만 한다.
-   정본은 Git 의 시맨틱 정의(Ossie, semantic-definitions 저장소)다.
-   - 그래프에 게시된 정의를 읽는다(/semantic/graph). 지표 값과 SQL 은 t2s 가 정의대로 만든다 — LLM 을 쓰지 않는다.
-   - 저장하면 이 컴퓨터의 정의 파일에 «초안» 이 된다(/semantic/local). 승인은 Git 에서 한다 —
-     PR 에서 검토한 사람이 status 를 approved 로 바꾸고, 병합하면 CI 가 그래프에 게시한다.
+   정본은 앱 데이터 폴더의 지표 정의 파일(Ossie yaml)이다.
+   - 승인된 정의를 읽는다(/semantic/graph). 지표 값과 SQL 은 t2s 가 정의대로 만든다 — LLM 을 쓰지 않는다.
+   - 저장하면 «초안» 이 된다(/semantic/local). 「승인 대기」의 「전체 승인」이 초안을 승인된 정의로 바꾼다.
    - 정의에 없는 모델의 설명만 모델 파일(dbt)에 바로 저장한다(/models). */
 'use strict';
 
@@ -120,7 +119,7 @@ function pageMetadata() {
   if (!META.graph) return empty('불러오는 중…');
   if (META.graph.error) return empty(`<p>지표 정의를 불러오지 못했습니다. ${esc(META.graph.error)}</p>`, true);
   if (!ready && V !== 'ds') {
-    return empty('지표 정의 서버 미연결 — .env 의 DATAMATES_GRAPH_URL · DATAMATES_GRAPH_TOKEN 을 설정하세요.');
+    return empty('지표 정의 파일 없음 — 앱 데이터 폴더의 semantic 폴더에 정의 파일(*.ossie.yaml)을 추가하세요.');
   }
 
   if (V === 'chg' && !todo) return empty('승인 대기 항목이 없습니다.');
@@ -162,8 +161,14 @@ function metaWork(main, g, l, changes, drafts, models) {
   }
   const side = el('<section class="meta-side"></section>');
   side.appendChild(metaBar(g, V));
-  if (META.graph.configured && !(l && l.configured)) {
-    side.appendChild(el('<p class="meta-how">조회 전용 — .env 의 DATAMATES_SEMANTIC_DIR · DATAMATES_SEMANTIC_DEFINITION 을 설정하면 편집할 수 있습니다.</p>'));
+  if (V === 'chg') {
+    const ok = qBtn('전체 승인', 'primary', () => confirmBox({ title: '전체 승인',
+      body: `초안 ${changes.length + drafts.length}건을 승인합니다. 승인한 정의가 지표와 홈에 바로 반영됩니다.`, ok: '승인' }, async () => {
+      try { await api('/semantic/local/approve', { method: 'POST' }); toast('승인했습니다.'); metaReload(true); }
+      catch (e) { fail(e); }
+    }));
+    ok.style.margin = '0 16px 12px';
+    side.appendChild(ok);
   }
   side.appendChild(metaList(groups));
   const host = el(`<section class="meta-detail cn-scroll" data-k="${esc('meta-detail:' + META.sel)}"><div></div></section>`);
@@ -451,23 +456,34 @@ function metaFail(e, btn, label) {
   btn.disabled = false; $('span', btn).textContent = label;
 }
 
-/* ── 계산 상세 — 실행 SQL 과 지표 정의를 같은 조각끼리 나란히 보여 준다 ── */
-const META_PARTS = { src: '조회 테이블', join: '조인 테이블', cond: '필터 조건', dim: '분할 기준', calc: '계산식' };
+/* ── 계산 상세 — 실행 SQL 과 지표 정의를 같은 조각끼리 나란히 보여 준다 ──
+   조각마다 번호와 색이 있고, 한쪽을 고르면 다른 쪽의 짝이 함께 켜진다. 번호는 그 지표에 있는 조각만 차례로 센다.
+   조인은 테이블마다 따로 짝을 짓는다. [이름, 단추에 마우스를 올리면 나오는 말] */
+const META_PARTS = {
+  src: ['조회 테이블', 'SQL 의 FROM = 정의의 source'],
+  join: ['조인 테이블', 'SQL 의 JOIN … ON = 정의의 joins 한 항목'],
+  cond: ['필터 조건', '계산식 안의 FILTER (WHERE …)'],
+  dim: ['분할 기준', 'SQL 의 SELECT · GROUP BY = 정의의 fields'],
+  calc: ['계산식', 'SQL 의 집계식 = 정의의 measures.expr'],
+};
+const META_ORDER = Object.keys(META_PARTS);
 
-/* t2s 가 만든 SQL → [{ k, t }]. t2s 는 늘 같은 모양으로 쓴다: 맨 앞 칸에서 시작하는 줄이 새 절이고,
-   SELECT 안에서는 나누는 기준이 먼저, 계산식이 나중이다. */
+/* t2s 가 만든 SQL → [{ k, id, t }]. t2s 는 늘 같은 모양으로 쓴다: 맨 앞 칸에서 시작하는 줄이 새 절이고,
+   SELECT 안에서는 나누는 기준이 먼저, 계산식이 나중이다. id 는 짝을 짓는 이름 — 조인은 «join:별칭», 나머지는 k 와 같다. */
 function metaSplit(sql, by) {
   const last = by && ` AS ${by.split('.')[1]},`, out = [];
   let k = '';
   sql.split('\n').forEach(t => {
-    const prev = out[out.length - 1];
+    const prev = out[out.length - 1], join = /^(\w+ )*JOIN\b/.test(t);
     if (/^SELECT\b/.test(t)) k = '';
     else if (/^FROM\b/.test(t)) k = 'src';
-    else if (/^(\w+ )*JOIN\b/.test(t)) k = 'join';
+    else if (join) k = 'join';
+    else if (/^WHERE\b/.test(t)) k = 'cond';
     else if (/^GROUP BY\b/.test(t)) k = 'dim';
-    else if (prev && !prev.k) k = by ? 'dim' : 'calc';
-    if (k && prev && prev.k === k && !/^(\w+ )*JOIN\b/.test(t)) prev.t += '\n' + t;
-    else out.push({ k, t });
+    else if (/^(HAVING|ORDER BY|LIMIT)\b/.test(t)) k = '';
+    else if (prev && !prev.k && /^\s/.test(t)) k = by ? 'dim' : 'calc';
+    if (k && prev && prev.k === k && !join) prev.t += '\n' + t;
+    else out.push({ k, id: join ? 'join:' + ((t.match(/ AS (\w+)/) || [])[1] || '') : k, t });
     if (k === 'dim' && last && t.endsWith(last)) k = 'calc';
   });
   return out;
@@ -504,12 +520,14 @@ function metaYaml(m, parts, by) {
     path[name] = parent === base ? name : `${path[parent]}.${name}`;
     (kids[parent] = kids[parent] || []).push({ name, src, on: on.split(base + '.').join('source.') });
   });
-  const joins = (of, pad) => !kids[of] ? '' : `${pad}joins:\n` + kids[of].map(j =>
-    `${pad}  - name: ${j.name}\n${pad}    source: ${phys(j.src)}\n${pad}    on: ${j.on}` + (kids[j.name] ? '\n' + joins(j.name, pad + '    ') : '')).join('\n');
+  /* 조인은 테이블마다 한 조각이다 — SQL 의 JOIN 한 줄과 짝을 짓는다. 안쪽 조인은 그 아래에 들여 쓴다 */
+  const joins = (of, pad) => !kids[of] ? [] : [{ k: 'join', id: 'join', head: true, t: `${pad}joins:` }, ...kids[of].flatMap(j => [
+    { k: 'join', id: 'join:' + j.name, t: `${pad}  - name: ${j.name}\n${pad}    source: ${phys(j.src)}\n${pad}    on: ${j.on}` },
+    ...joins(j.name, pad + '    ')])];
 
   const from = text('src')[0] || '', sub = from.match(/^FROM \(\n([\s\S]*)\n\) AS/);
   const out = [{ k: '', t: 'version: 1.1' }, { k: 'src', t: 'source: ' + (sub ? str(sub[1].replace(/^ {2}/gm, ''), '  ') : phys((from.match(/^FROM (\S+)/) || [])[1])) }];
-  if (kids[base]) out.push({ k: 'join', t: joins(base, '') });
+  out.push(...joins(base, ''));
   if (by) {
     const name = by.split('.')[1], sel = (text('dim')[0] || '').trim().replace(new RegExp(` AS ${name},$`), '');
     out.push({ k: 'dim', t: `fields:\n  - name: ${name}\n    expr: ` + str(sel.replace(/\b(\w+)\.(?=\w)/g, (s, a) => a === base ? '' : path[a] ? path[a] + '.' : s), '      ') });
@@ -520,27 +538,51 @@ function metaYaml(m, parts, by) {
 
 function metaPair(m, by, sql, st) {
   const left = metaSplit(sql, by), right = metaYaml(m, left, by);
-  const html = parts => parts.map(({ k, t }) => k
-    ? `<span class="mx-b" data-p="${k}">${k === 'calc' ? metaCond(t).map(([c, s]) => c ? `<span class="mx-c" data-p="cond">${esc(s)}</span>` : esc(s)).join('') : esc(t)}</span>`
-    : `<span class="mx-b">${esc(t)}</span>`).join('');
-  const box = el(`<div class="mx"><div class="mx-keys" role="group" aria-label="구성 요소"></div>
+  /* 번호는 이 지표에 있는 조각만 차례로 센다(1 · 2 · 3). 없는 조각까지 세면 1 · 3 · 5 처럼 건너뛰어 무슨 번호인지 알 수 없다. */
+  const have = new Set([...left, ...right].flatMap(p => !p.k ? [] : p.k === 'calc' && metaCond(p.t).some(([c]) => c) ? ['calc', 'cond'] : [p.k]));
+  const seq = META_ORDER.filter(k => have.has(k));
+  const num = k => `<i class="mx-n g-${k}" aria-hidden="true">${seq.indexOf(k) + 1}</i>`;
+  const html = parts => parts.map(({ k, id, t, head }) => !k ? `<span class="mx-b">${esc(t)}</span>`
+    : `<span class="mx-b g-${k}" data-p="${k}" data-id="${esc(id || k)}"${head ? ' data-head="1"' : ''}>${head ? '' : num(k)}${k === 'calc'
+      ? metaCond(t).map(([c, s]) => c ? `<span class="mx-c g-cond" data-p="cond" data-id="cond">${esc(s)}</span>` : esc(s)).join('') : esc(t)}</span>`).join('');
+  const box = el(`<div class="mx"><div class="mx-keys" role="group" aria-label="구성 요소"><span class="mx-now" aria-live="polite"></span></div>
     <div class="mx-two">${[['실행 SQL', left], ['지표 정의', right]].map(([t, parts]) => `<section><div class="mx-h">${t}
       <button class="iconbtn sp" title="복사" aria-label="${t} 복사">${ic14('copy')}</button></div><pre class="cn-scroll" data-k="mx:${t}">${html(parts)}</pre></section>`).join('')}</div></div>`);
-  const pick = k => {
-    st.pick = k;
-    $$('[data-p]', box).forEach(x => x.classList.toggle('on', x.dataset.p === k));
-    $$('[data-key]', box).forEach(x => x.setAttribute('aria-pressed', String(x.dataset.key === k)));
+  const panes = $$('pre', box), count = (p, sel) => $$('[data-p]', p).filter(x => hit(x, sel) && !x.dataset.head).length;      // «joins:» 머리줄은 세지 않는다
+  /* sel 은 묶음(조인 전부)이거나 조각 하나(«join:orders») */
+  const hit = (x, sel) => !!sel && (x.dataset.id === sel || x.dataset.p === sel);
+  const pick = sel => {
+    st.pick = sel;
+    const grp = sel ? sel.split(':')[0] : null;
+    $$('[data-p]', box).forEach(x => x.classList.toggle('on', hit(x, sel)));
+    box.classList.toggle('picked', !!sel);
+    $$('[data-key]', box).forEach(x => x.setAttribute('aria-pressed', String(x.dataset.key === grp)));
+    $('.mx-now', box).innerHTML = !sel ? '' : `${num(grp)}<b>${META_PARTS[grp][0]}${sel === grp ? '' : ' ' + esc(sel.split(':')[1])}</b>
+      <span>실행 SQL ${count(panes[0], sel)}곳 · 지표 정의 ${count(panes[1], sel)}곳</span>`;
+    /* 짝이 화면 밖이면 그 칸만 내려서 보여 준다 */
+    panes.forEach(p => {
+      const on = $('.on', p);
+      if (!on) return;
+      const a = p.getBoundingClientRect(), b = on.getBoundingClientRect();
+      if (b.top < a.top || b.bottom > a.bottom) p.scrollTop += b.top - a.top - 28;
+    });
   };
-  Object.entries(META_PARTS).forEach(([k, label]) => {
+  META_ORDER.forEach(k => {
+    const n = new Set($$(`[data-p="${k}"]`, panes[0]).map(x => x.dataset.id)).size;
     if (!$(`[data-p="${k}"]`, box)) return;
-    const b = el(`<button class="mx-key" data-key="${k}">${label}</button>`);
+    const b = el(`<button class="mx-key g-${k}" data-key="${k}" title="${esc(META_PARTS[k][1])}">${num(k)}${META_PARTS[k][0]}${n > 1 ? `<em>${n}</em>` : ''}</button>`);
     b.onclick = () => pick(st.pick === k ? null : k);
-    $('.mx-keys', box).appendChild(b);
+    $('.mx-keys', box).insertBefore(b, $('.mx-now', box));
   });
-  $$('[data-p]', box).forEach(x => x.onclick = ev => { ev.stopPropagation(); pick(x.dataset.p); });
+  $$('[data-p]', box).forEach(x => {
+    x.onclick = ev => { ev.stopPropagation(); pick(st.pick === x.dataset.id ? null : x.dataset.id); };
+    /* 올려 두면 짝이 옅게 켜진다 */
+    x.onmouseover = ev => { ev.stopPropagation(); $$('[data-p]', box).forEach(y => y.classList.toggle('peek', y.dataset.id === x.dataset.id)); };
+    x.onmouseleave = () => $$('.peek', box).forEach(y => y.classList.remove('peek'));
+  });
   [left, right].forEach((parts, i) => $$('.mx-h button', box)[i].onclick = () => navigator.clipboard.writeText(parts.map(p => p.t).join('\n'))
     .then(() => toast('복사했습니다.')).catch(() => toast('복사하지 못했습니다.', 'err')));
-  pick(st.pick && $(`[data-p="${st.pick}"]`, box) ? st.pick : null);
+  pick(st.pick && $$('[data-p]', box).some(x => hit(x, st.pick)) ? st.pick : null);
   return box;
 }
 
@@ -592,11 +634,12 @@ function metaValue(base, st, req, onBy, name) {
 
 /* 분할 기준별 값 — 날짜는 시간 순, 나머지는 큰 값부터 */
 function metaRows(o, label, { title, pct }) {
-  const time = /__(month|year)$/.test(o.by), MAX = 60;
+  const time = /__(month|year)$/.exec(o.by), MAX = 60;
+  const key = (k) => k == null ? '—' : time ? String(k).slice(0, time[1] === 'year' ? 4 : 7) : String(k);  // 2025-03-01 00:00:00+00:00 → 2025-03
   const rows = [...o.rows].sort((a, b) => time ? String(a[0]).localeCompare(String(b[0])) : (b[1] == null ? -Infinity : +b[1]) - (a[1] == null ? -Infinity : +a[1]) || 0).slice(0, MAX);
   const top = Math.max(0, ...rows.map(x => +x[1] || 0));
   const t = el(`<div class="wc-table wc-table--compact"><div class="wc-table__scroll"><table><thead><tr><th>${esc(label)}</th><th class="wc-table__num">${esc(title)}</th><th aria-label="크기 비교"></th></tr></thead>
-    <tbody>${rows.map(([k, v]) => `<tr><td>${esc(k == null ? '—' : String(k))}</td><td class="wc-table__num" title="${esc(v == null ? '' : String(v))}">${esc(metaNum(v, pct))}</td>
+    <tbody>${rows.map(([k, v]) => `<tr><td>${esc(key(k))}</td><td class="wc-table__num" title="${esc(v == null ? '' : String(v))}">${esc(metaNum(v, pct))}</td>
       <td><i style="width:${top > 0 ? Math.max(0, 100 * (+v || 0) / top).toFixed(1) : 0}%"></i></td></tr>`).join('')}</tbody></table></div></div>`);
   return o.truncated || o.rows.length > MAX ? [t, el(`<p class="meta-cut">${o.truncated ? '조회 한도를 넘어 일부만 표시됩니다.' : `${o.rows.length.toLocaleString()}행 중 ${MAX}행 표시`}</p>`)] : [t];
 }
@@ -639,16 +682,6 @@ function metaDetail(l, m) {
   b.append(metaValue(() => m.dataset, st, by => metaAsk(m, by, true), explain, () => n), pair);
   explain();
 
-  if (cols.length) {
-    const sec = metaSec('컬럼 계보', `<div class="meta-lines">${cols.map(c => `<div>${(c.upstream || []).length ? `<span class="mut">${esc(c.upstream.join(', '))}</span>${ic14('arrow')}` : ''}<span>${esc(c.column)}</span></div>`).join('')}</div>`);
-    if (cols.length > 3) {
-      const more = el('<button class="meta-link"></button>');
-      const draw = () => { $('.meta-lines', sec).classList.toggle('all', !!st.all); more.textContent = st.all ? '접기' : '전체 보기'; more.setAttribute('aria-expanded', String(!!st.all)); };
-      more.onclick = () => { st.all = !st.all; draw(); };
-      draw(); sec.appendChild(more);
-    }
-    b.appendChild(sec);
-  }
   return [head, b];
 }
 
@@ -745,9 +778,9 @@ function metaNewModal() {
   $('.modal-f', m).appendChild(ok);
 }
 
-HELP.metadata = { t: '메타 관리', items: [
+HELP.metadata = { t: '메타데이터 관리', items: [
   '지표 — 지표 정의와 실행 SQL 을 조회하고 편집합니다. 구성 요소를 선택하면 양쪽의 해당 구간이 표시됩니다.',
   '분할 기준을 선택하고 값 조회를 실행하면 실제 데이터로 집계합니다.',
   '모델 설명 — 데이터 모델의 설명을 편집합니다. 모델 생성과 SQL 수정은 데이터 맵에서 합니다.',
-  '승인 대기 — 저장한 변경 사항은 semantic-definitions 저장소의 PR 승인 후 반영됩니다. 원복도 저장소에서 처리합니다.',
+  '승인 대기 — 저장한 변경 사항은 전체 승인을 실행하면 반영됩니다.',
   '정의 파일 미등록 모델은 설명이 즉시 반영되며, 지표는 등록할 수 없습니다.'] };

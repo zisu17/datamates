@@ -85,21 +85,10 @@ async function buildRun() {
 function anaPickData(p) {
   buildLoadOptions();
 
-  /* 마법사는 다섯 가지 시각화만 다룬다. 히트맵·이중축 콤보처럼 여기서 못 만드는 것은
-     엔진의 편집 화면을 같은 데이터로 열어 준다. 주소는 프록시를 거치므로 사용자가
-     엔진 주소를 따로 알 필요는 없다. */
-  const adv = qBtn('분석 엔진에서 생성', 'secondary', () => {
-    const ds = (BUILD.cols && BUILD.cols.datasetId)
-      || ((BUILD.opts.models || []).find(m => m.id === BUILD.spec.modelId) || {}).datasetId;
-    if (!ds) { toast('분석 엔진에 동기화되지 않은 데이터입니다.', 'warn'); return; }
-    // 경로에 /superset 을 붙이지 않는다. 프록시는 경로를 그대로 넘기고,
-    // 엔진의 /superset/explore/ 는 구 경로라 새 경로로 302 를 내며 되돌아온다.
-    window.open(`${ORIGIN}/explore/?datasource_type=table&datasource_id=${ds}`, '_blank');
-  }, { icon: 'ext' });
   const go1 = qBtn('분석 시작', 'primary', () => { S.anaView = 'build'; render(); });
   go1.id = 'pkGo';
-  adv.disabled = go1.disabled = !BUILD.spec.modelId;
-  p = qHead(p, { title: '새 분석', sub: '분석할 DATA MART 를 선택하세요.', actions: [adv, go1],
+  go1.disabled = !BUILD.spec.modelId;
+  p = qHead(p, { title: '새 분석', sub: '분석할 DATA MART 를 선택하세요.', actions: [go1],
     crumbs: [{ label: '전체 대시보드', go: () => { S.anaView = ''; render(); } }, { label: '새 분석' }] });
 
   if (!BUILD.opts) {
@@ -345,6 +334,12 @@ function bResult(host) {
     card.appendChild(box); host.appendChild(card); return;
   }
 
+  /* 차트 — 저장하면 대시보드에 나올 모양 그대로다. 값은 아래 테이블에도 있다. */
+  if (BUILD.result.viz !== 'table' && BUILD.result.rows.length) {
+    const pic = el('<div style="height:300px;flex:none;padding:12px 16px 0"></div>');
+    card.appendChild(pic);
+    setTimeout(() => { if (pic.isConnected) drawChart(pic, BUILD.result); });   // 화면에 붙어 크기가 잡힌 뒤에 그린다
+  }
   /* 표 — 데이터 미리보기와 같은 문법을 쓴다. 다른 도구처럼 느껴지지 않게. */
   const h = BUILD.result.headers || BUILD.result.columns;
   const wrap = el(`<div class="dcb-rbody">

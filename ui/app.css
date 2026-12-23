@@ -41,7 +41,6 @@
   --w-focus-ring:0 0 0 1px var(--surface),0 0 0 3px var(--pri);
 
   --ana-frame-min:1100px;  /* 임베드 대시보드가 눌리지 않는 최소 폭 */
-  --hd-h:54px;             /* 전역 헤더 높이 — 화면 폭과 무관하게 고정 */
   --rail-w:52px;           /* 접힌 좌측 메뉴 폭 */
   --fs-micro:11px; --fs-cap:12px; --fs-sm:13px; --fs-body:14px;
   --fs-strong:15px; --fs-title:17px; --fs-page:22px; --fs-display:24px;
@@ -111,6 +110,12 @@ button::-moz-focus-inner{border:0;padding:0}
   }
 }
 
+/* 앱이라 단추 · 메뉴 · 이름표의 글자는 끌어도 선택되지 않는다. 복사할 일이 있는 것만 선택된다 —
+   입력 칸, 테이블 값, SQL · 로그, 오류 글. (입력 칸은 따로 켜 줘야 한다. 웹킷은 꺼 두면 글자를 칠 수도 없다.) */
+body{-webkit-user-select:none;user-select:none}
+a,img,svg{-webkit-user-drag:none}      /* 아이콘·링크가 끌려 나오지 않게 */
+input,textarea,select,[contenteditable],td,pre,code,.code,.logbox,.err,.meta-err,.lin-err,.wz-err,.d-msg{-webkit-user-select:text;user-select:text}
+
 :focus{outline:none}
 /* 초점 표시 — 전 컴포넌트 공통. 서비스 색 한 겹이다. 글자 칸은 테두리 색으로 따로 말한다. */
 :focus-visible{outline:var(--w-focus);outline-offset:1px}
@@ -123,56 +128,65 @@ button::-moz-focus-inner{border:0;padding:0}
 
 /* ───────── 앱 셸 ───────── */
 /* 높이를 뷰포트에 고정해야 캔버스가 스스로 스크롤하고 하단 도크가 화면 안에 남는다 */
-#app{height:100vh;overflow:hidden;display:flex;flex-direction:column}
-/* 전역 헤더 — 여섯 서비스가 같은 띠를 쓴다. 폭에 따라 글자·컨트롤을 키우지 않는다. */
-.top{height:var(--hd-h);flex:none;background:var(--surface);border-bottom:1px solid var(--line);
-  display:flex;align-items:center;gap:8px;padding:0 16px 0 12px;position:relative;z-index:60}
-.top>.iconbtn{width:40px;height:40px;color:#4A4A4A;flex:none}
-.top>.iconbtn[aria-expanded="true"]{background:var(--w-hover)}
-.top>.iconbtn .ic{width:20px;height:20px}
-.top-id{display:flex;align-items:center;gap:10px;min-width:0;white-space:nowrap}
-.top-id i{width:1px;height:14px;margin:0 2px;background:var(--line)}
-.top-n{font-size:18px;line-height:24px;font-weight:650;letter-spacing:-.3px;color:var(--text)}
-.brand{display:flex;align-items:center;gap:7px;white-space:nowrap}
-.brand-m{width:32px;height:32px;display:block;flex:none}
+#app{height:100vh;overflow:hidden;display:flex}
+/* 앱 틀(b01 rail) — 맥 창에는 제목줄이 없고 창 단추가 왼쪽 위 48px 안에 얹힌다. 그 자리는 비워 둔다.
+   서비스 화면은 왼쪽 아이콘 줄, 홈은 위쪽 한 줄이다.
+   본문(.shell)은 틀 안에 앉은 카드다. 창 맨 위에 바로 붙으면 답답해서 10px 을 띄우고 왼쪽 위 모서리를 굴린다. */
+#app:has(>.rail):not(.on-home){background:#E6E9EF}
+#app:not(.on-home)>.shell{margin-top:10px;border:solid #D9DDE5;border-width:1px 0 0 1px;border-top-left-radius:12px;overflow:hidden;
+  background:var(--surface)}
+.rail{position:relative;z-index:60;flex:none;width:88px;display:flex;flex-direction:column;align-items:center;padding-top:48px}
+.rail-h{margin:4px 0 10px;padding:7px;border-radius:12px}
+.rail-h svg{display:block}
+.rail-g{flex:1;min-height:0;display:flex;flex-direction:column;gap:6px;overflow:auto;scrollbar-width:none}
+.rail-g button{flex:none;display:flex;flex-direction:column;align-items:center;gap:5px;width:72px;padding:8px 0 6px;border-radius:14px;
+  font-size:var(--fs-micro);line-height:14px;font-weight:var(--fw-med);color:#565B65;white-space:nowrap;letter-spacing:-.2px}
+.rail-h:active svg{transform:scale(.94)}
+.rail-g button:hover,.rail-b .iconbtn:hover,.rail-b [aria-expanded="true"]{background:rgba(20,24,40,.07)}
+.rail-g button[aria-current]{background:var(--surface);color:var(--ink);font-weight:var(--fw-semi);box-shadow:0 1px 3px rgba(20,24,40,.14)}
+.rail-b{display:flex;flex-direction:column;gap:2px;padding:8px 0 12px}
+.rail-b .iconbtn{position:relative;width:36px;height:36px;border-radius:10px;color:#4A4F58}
+.rail-b .ic{width:20px;height:20px}
+.rail-b .dot-n{top:-1px;right:-2px}
+/* 창이 낮으면 아이콘 줄을 조금 줄여 여섯 서비스가 다 보이게 한다. 최소 창 높이(640)에서 568px 이 든다 */
+@media (max-height:719px){
+  .rail-h{margin:0 0 4px;padding:5px}
+  .rail-g{gap:2px}
+  .rail-g button{gap:3px;padding:6px 0 4px}
+  .rail-g .svc-i{width:32px;height:32px}
+  .rail-b{gap:0;padding:4px 0 8px}
+  .rail-b .iconbtn{width:32px;height:32px}
+}
+#app.on-home{flex-direction:column;background:#F1F3F7}
+.on-home .rail{width:auto;height:52px;padding:0 12px;flex-direction:row;justify-content:flex-end;background:none;border:0}
+.on-home .rail-b{flex-direction:row;padding:0}
 /* 워드마크 — 마침표만 브랜드 주황 */
 .wm{font-family:var(--font-brand);font-weight:780;font-size:25px;line-height:30px;letter-spacing:-1.4px;color:var(--ink)}
 .wm b{font-weight:inherit;color:var(--brand)}
-.wm.sm{font-size:14px;line-height:20px;letter-spacing:-.78px;color:var(--muted)}
-.wm.md{font-size:16px;line-height:20px;letter-spacing:-.9px;color:var(--text)}
-.top-acc{width:30px;height:30px;border-radius:50%;background:#F4F4F4;color:var(--muted);display:grid;place-items:center}
-.top .top-acc .ic{width:17px;height:17px}
-/* 헤더 아래로 여는 것 — 서비스 전환 · 도움말 · 알림 · 계정. 한 번에 하나만 열린다(b01 hpop). */
-.hpop{position:absolute;top:calc(100% - 4px);z-index:3;max-width:calc(100vw - 24px);max-height:calc(100vh - 70px);overflow:auto;
+/* 앱 틀에서 여는 것 — 도움말 · 알림. 한 번에 하나만 열린다(b01 hpop). */
+.hpop{position:absolute;left:calc(100% + 8px);bottom:12px;z-index:3;width:380px;max-height:calc(100vh - 70px);overflow:auto;
   background:var(--surface);border:1px solid var(--line);border-radius:var(--r-l);box-shadow:var(--shadow-2)}
-.hpop.apps{left:12px;top:calc(100% - 2px);width:400px}
-.hpop.help{right:100px;width:380px}.hpop.noti{right:56px;width:380px}.hpop.me{right:12px;width:200px;padding:6px}
+.on-home .hpop{left:auto;bottom:auto;right:12px;top:48px}
 .hpop-h{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 6px 0 16px;font-weight:650}
 .hpop-h .iconbtn{margin-left:auto}
 .hpop ol{margin:0;padding:12px 16px 14px 34px;border-top:1px solid var(--line-2);display:flex;flex-direction:column;gap:8px;
   font-size:var(--fs-sm);line-height:20px}
 .hpop-i{display:flex;align-items:flex-start;gap:10px;width:100%;padding:11px 14px 11px 16px;border-top:1px solid var(--line-2)}
-.hpop-i:hover,.hpop-m:hover{background:var(--w-bg)}
+.hpop-i:hover{background:var(--w-bg)}
 .hpop-i .ic{flex:none;margin-top:2px}
-.hpop-m{display:flex;align-items:center;gap:10px;width:100%;height:36px;padding:0 10px;border-radius:var(--r-s)}
-.hpop-m .ic{color:var(--muted)}
-.apps-h{display:flex;align-items:center;gap:6px;height:36px;margin:6px 12px;padding:0 8px;border-radius:var(--r-m)}
-.apps-g{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:4px 12px 14px}
-.apps-i{display:flex;flex-direction:column;align-items:center;gap:9px;padding:14px 2px 12px;border-radius:var(--r-l);
-  text-align:center;font-size:var(--fs-sm);line-height:18px;font-weight:var(--fw-med);white-space:nowrap;letter-spacing:-.2px}
-.apps-h:hover,.apps-i:hover{background:var(--w-bg)}
-.apps-i svg{border-radius:16px}
-.apps-i[aria-current]{font-weight:var(--fw-bold)}
-.apps-i[aria-current] svg{box-shadow:0 0 0 2px #fff,0 0 0 4px var(--dm-svc)}
-@media (max-width:640px){.hpop.help,.hpop.noti{right:12px}}
 /* 서비스 아이콘 — 채운 라운드 사각 + 흰 선. 그림은 index.html 의 #svc-* */
 .svc-i{display:block;flex:none}
 
 /* ───────── 서비스 메뉴(왼쪽) ─────────
-   수집·품질·분석·메타 관리가 함께 쓴다(b01 svcNav). 모델·파이프라인은 여기에 자기 목록이
+   수집·품질·분석·메타데이터 관리가 함께 쓴다(b01 svcNav). 모델·파이프라인은 여기에 자기 목록이
    들어가서 .mod-l 을 쓰되 폭·바탕·첫 버튼 모양은 같다. */
 .svc-nav{width:232px;flex:none;display:flex;flex-direction:column;gap:18px;padding:12px;overflow:auto;
   background:var(--w-bg);border-right:1px solid var(--line)}
+/* 왼쪽 칸 맨 위의 서비스 이름. 글자는 markService(b01)가 넣는다. 접으면 이름은 아이콘 줄에만 남는다. */
+.svc-nav:not(.closed)::before,.mod-l:not(.closed)::before{content:var(--svc-n);flex:none;height:48px;line-height:48px;padding:0 8px;
+  font-size:16px;font-weight:700;letter-spacing:-.3px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.svc-nav:not(.closed)::before{margin:-12px 0 -14px}
+.mod-l:not(.closed)::before{padding:0 20px}
 .svc-act{display:flex;align-items:center;justify-content:center;gap:6px;flex:none;height:38px;width:100%;border-radius:var(--r-s);
   background:var(--dm-svc-soft);color:var(--dm-svc-ink);font-weight:var(--fw-semi);white-space:nowrap}
 .svc-act:hover{background:color-mix(in srgb,var(--dm-svc-soft) 94%,#000)}
@@ -186,14 +200,38 @@ button::-moz-focus-inner{border:0;padding:0}
 .svc-n .todo{min-width:18px;height:18px;margin-right:-5px;padding:0 5px;border-radius:9px;background:var(--dm-svc-solid);color:#4A3600;font-size:var(--fs-micro);line-height:18px;font-weight:var(--fw-bold);text-align:center}
 .svc-n[aria-current]{background:var(--dm-svc-soft);color:var(--dm-svc-ink);font-weight:var(--fw-med)}
 .svc-n[aria-current] .ic{color:inherit}
-.svc-fold{margin-top:auto;align-self:flex-start;flex:none;width:28px;height:28px}
+/* 상세 사이드바(.lpane · 왼쪽 메뉴 · 카탈로그 · 목록) — 서비스마다 고정하거나 띄운다(b01 pinned). 띄운 서비스에서는 흐름에서 빠져
+   아이콘 줄 옆, 본문 카드 위에 뜬다. 평소에는 안 보이고, 아이콘 줄에 마우스를 가져가거나(lp-peek) 도움말이 그 안을 짚을 때(lp-hold) 나온다. */
+.lpane{position:relative}
+.lpane::before{padding-right:44px!important}
+.lpane>.lp-pin{position:absolute;top:10px;right:8px;z-index:2;width:28px;height:28px;color:var(--muted)}
+.lpane>.lp-pin[aria-pressed="true"]{background:var(--dm-svc-soft);color:var(--dm-svc-ink)}
+#app.lp-float .lpane{position:fixed;left:89px;top:11px;bottom:0;z-index:55;border-top-left-radius:11px;background:#FBFBFD;
+  box-shadow:0 0 0 1px rgba(20,24,40,.04),16px 0 36px rgba(20,24,40,.16);opacity:0;visibility:hidden;pointer-events:none;
+  transition:opacity .14s ease,visibility 0s .14s}
+#app.lp-float:is(.lp-peek,.lp-hold) .lpane{opacity:1;visibility:visible;pointer-events:auto;transition:opacity .14s ease}
+/* 도움말(tour.js) — 화면을 어둡게 하고 짚는 자리만 밝힌다. 테두리와 단추는 지금 서비스의 색이다. */
+.tour{position:fixed;inset:0;z-index:200}
+.tour-ring{position:fixed;border-radius:10px;box-shadow:0 0 0 2px var(--dm-svc),0 0 0 9999px rgba(17,20,30,.5);pointer-events:none;
+  transition:left .22s ease,top .22s ease,width .22s ease,height .22s ease}
+.tour-tip{position:fixed;width:340px;padding:16px 16px 14px 20px;border-radius:14px;background:var(--surface);box-shadow:0 14px 40px rgba(0,0,0,.28);
+  transition:left .22s ease,top .22s ease}
+.tour-top{display:flex;align-items:center;justify-content:space-between}
+.tour-n{font-size:var(--fs-sm);font-weight:var(--fw-bold);color:var(--dm-svc-ink);font-variant-numeric:tabular-nums}
+.tour-t{margin:2px 0 0;font-size:18px;line-height:26px;font-weight:var(--fw-bold);color:var(--ink)}
+.tour-d{margin:6px 0 0;font-size:var(--fs-body);line-height:22px;color:#444}
+.tour-f{display:flex;align-items:center;gap:6px;margin-top:14px}
+.tour-f .wc-btn{min-width:56px}
+.tour-f .wc-btn:disabled{opacity:.35}
+.tour-dots{display:flex;gap:5px;margin-right:auto}
+.tour-dots i{width:6px;height:6px;border-radius:3px;background:#E3E5EA;transition:width .2s ease}
+.tour-dots i.on{width:18px;background:var(--dm-svc)}
 .svc-nav.closed{width:var(--rail-w);padding:12px 8px;overflow-x:hidden}
 .svc-nav.closed :is(.svc-act,.svc-n) span,.svc-nav.closed .svc-n em,.svc-nav.closed .svc-g>span{display:none}
 .svc-nav.closed .svc-n{justify-content:center;padding:0}
 /* 자기 목록을 가진 서비스(모델·파이프라인)의 첫 버튼과 접기 */
 .mod-l>.svc-act{margin:12px 12px 0;width:auto}
-.mod-l>.svc-fold{margin:auto 0 10px 10px}
-.mod-l:not(.closed)>.svc-fold{margin-top:4px}
+.mod-l:not(.closed)>.svc-act{margin-top:4px}
 .mod-l.closed>.svc-act{margin:12px 8px 0}
 .mod-l.closed>.svc-act span{display:none}
 
@@ -229,7 +267,7 @@ select.sel.env{font-weight:var(--fw-med)}
   display:grid;place-items:center;font-size:var(--fs-cap);font-weight:var(--fw-semi);flex:none}
 .me-role{font-size:var(--fs-cap);color:var(--muted)}
 
-.shell{flex:1;min-height:0;display:flex}
+.shell{flex:1;min-width:0;min-height:0;display:flex}
 
 
 .main{flex:1;min-width:0;display:flex;flex-direction:column;overflow:hidden}
@@ -629,7 +667,7 @@ select.inp:hover,select.sel:hover{background-color:var(--w-hover)}
   border:1px solid var(--line);border-radius:var(--r-s);background:var(--canvas-bg);color:var(--w-text);font-size:var(--fs-cap)}
 .dk-phys:hover{background:var(--w-hover)}
 .dk-title-act{margin-left:auto;display:flex;align-items:center;gap:6px;flex:none}
-/* 설명 — 보기만 한다. 길면 두 줄까지 보이고 전문은 풍선 글과 메타 관리에 있다. */
+/* 설명 — 보기만 한다. 길면 두 줄까지 보이고 전문은 풍선 글과 메타데이터 관리에 있다. */
 .dk-desc{display:flex;align-items:flex-start;gap:8px}
 .dk-desc>:not(p){flex:none}
 .dk-desc-ro{margin:0;font-size:var(--fs-sm);line-height:1.6;color:var(--muted);max-width:92ch;text-wrap:pretty;
@@ -705,9 +743,6 @@ button.dk-pipe:hover{background:var(--w-hover)}
 .tr,.nav-i,.chip,.tab,.btn,.iconbtn,.me,.pk,.step.act{cursor:pointer}
 .tr.static,.th{cursor:default}
 
-/* 헤더 반응형 */
-.top{flex-wrap:nowrap;min-width:0}
-.brand{flex:none}
 .ctx{flex:none;min-width:0}
 select.sel{max-width:150px;text-overflow:ellipsis}
 .topsearch{margin-left:auto;flex:1 1 220px;min-width:180px;max-width:420px}
@@ -979,27 +1014,25 @@ button.lin-fx:hover,.lin-fx.on,button.lin-fx.on:hover{background:var(--pri);colo
 /* (.wscard · .wsgrid · .crumbs — 홈의 워크 스페이스 탭에서만 쓰던 규칙이라
    탭과 함께 제거. 빵부스러기(.crumbs)도 그 상세 화면에만 있었다) */
 
-/* 홈 기준 시각 — 탭 줄 오른쪽에 얹혀 있던 값이 탭을 없애며 갈 곳을 잃었다.
-   숫자가 언제 것인지 말하는 줄이라 오른쪽에 조용히 남긴다. */
-/* 홈 제목줄 — 화면 이름과 «언제 기준인가» 가 한 줄로 읽힌다 */
-.page.home{background:var(--surface);padding:36px 40px 48px}
-.page.home>*{max-width:var(--w-content-max);margin-left:auto;margin-right:auto}
-.home-h{display:flex;align-items:baseline;gap:10px;margin-top:36px;margin-bottom:12px}
-.home-h h1{margin:0;font-size:16px;line-height:24px;font-weight:650;color:var(--ink)}
-.home-when{margin-left:auto;font-size:var(--fs-cap);color:var(--muted);white-space:nowrap}
-.home-apps{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;padding:12px;border-radius:24px;background:#EFF1F5}
-@media (max-width:1359px){.home-apps{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@media (max-width:720px){.home-apps{grid-template-columns:repeat(2,minmax(0,1fr))}.page.home{padding:20px 16px 32px}}
-@media (max-width:440px){.home-apps{grid-template-columns:1fr}}
-.home-app{display:flex;flex-direction:column;padding:18px;border:1px solid transparent;border-radius:16px;background:var(--surface);
-  text-align:left;transition:border-color var(--w-dur),box-shadow var(--w-dur)}
-.home-app:hover{border-color:var(--dm-svc);box-shadow:var(--shadow-2)}
-.home-app-i{display:flex;align-items:flex-start;justify-content:space-between}
-.home-app b{margin:16px 0 4px;font-size:18px;line-height:27px;font-weight:650;color:var(--ink);white-space:nowrap}
-.home-app-d{min-height:40px;font-size:var(--fs-sm);line-height:20px;color:var(--muted)}
-.home-app-n{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-top:16px;padding-top:12px;
-  border-top:1px solid var(--line-2);font-size:var(--fs-sm);color:var(--muted);white-space:nowrap}
-.home-app-n em{font-style:normal;font-size:20px;line-height:30px;font-weight:650;color:var(--ink);font-variant-numeric:tabular-nums}
+/* 홈 — 서비스 아이콘 여섯 개뿐이다. 눌러서 들어간다. */
+/* 아이콘 여섯 개뿐이라 스크롤하지 않는다. 가장 작은 창(desktop/app.py min_size)에도 다 들어온다. */
+.page.home{overflow:hidden;min-height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:44px;padding:16px 40px 48px;background:none}
+@media (max-height:719px){.page.home{padding-bottom:24px}}      /* 가장 작은 창(680px)에도 여백까지 다 들어온다 */
+.home-t{display:flex;align-items:center;gap:12px}
+.home-ds{display:flex;align-items:center;gap:6px;height:32px;margin-top:-38px;padding:0 10px;border-radius:var(--r-m);font-size:var(--fs-body);color:#5F646D}
+.home-ds:hover{background:rgba(20,24,40,.07)}
+.home-t .wm{font-size:34px;line-height:40px;letter-spacing:-1.9px}
+/* 세 개씩 두 줄 — 수집 · 모델 · 파이프라인 / 품질 · 분석 · 메타. 가장 작은 창(700px)에도 두 줄이 다 들어온다. */
+.home-apps{width:100%;max-width:660px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 16px}
+.home-app{display:flex;flex-direction:column;align-items:center;gap:3px;padding:20px 8px 18px;border-radius:20px;text-align:center}
+.home-app-i{position:relative;margin-bottom:11px;border-radius:30px;transition:transform .16s cubic-bezier(.2,.7,.3,1);
+  box-shadow:0 1px 1px rgba(20,24,40,.10),0 10px 22px -8px rgba(20,24,40,.28)}
+.home-app:hover{background:rgba(255,255,255,.75)}
+.home-app:hover .home-app-i{transform:translateY(-3px)}
+.home-app:active .home-app-i{transform:scale(.96)}
+.home-app b{font-size:16px;line-height:22px;font-weight:var(--fw-semi);color:var(--ink);white-space:nowrap}
+.home-app-n{font-size:var(--fs-sm);line-height:18px;color:#5F646D;font-variant-numeric:tabular-nums}
+.home-app-i .dot-n{top:-8px;right:-8px;min-width:28px;height:28px;border-radius:14px;font-size:var(--fs-body);line-height:28px}
 
 .mp{width:360px;flex:none;background:var(--surface);border-left:1px solid var(--line);
   display:flex;flex-direction:column;overflow:hidden;min-height:0}
@@ -1225,7 +1258,7 @@ button.lin-fx:hover,.lin-fx.on,button.lin-fx.on:hover{background:var(--pri);colo
 .seg button:focus-visible,.tgl:focus-visible,.lp:focus-visible,.hmrow:focus-visible{
   outline:2px solid var(--pri);outline-offset:2px;border-radius:6px}
 
-/* ── 메타 관리 ────────────────────────────────────────────────
+/* ── 메타데이터 관리 ────────────────────────────────────────────────
    문서형 화면의 폭·카드·표·버튼 토큰은 기존 규칙을 그대로 쓰고, 이 화면에
    필요한 목록/상세 배치와 초안 입력 칸만 정의한다. */
 .meta-main{flex:1;min-width:0;min-height:0;display:flex;background:var(--surface)}
@@ -1250,7 +1283,7 @@ button.lin-fx:hover,.lin-fx.on,button.lin-fx.on:hover{background:var(--pri);colo
 .meta-item.meta-add{justify-content:center;min-height:40px;padding:0;font-size:var(--fs-sm);font-weight:var(--fw-med);color:var(--pri-ink)}
 /* 상세 */
 .meta-detail{flex:1;min-width:0;overflow:auto;padding:24px 32px 40px}
-.meta-detail>div{max-width:920px;display:flex;flex-direction:column;gap:18px;container-type:inline-size}
+.meta-detail>div{max-width:1160px;display:flex;flex-direction:column;gap:18px;container-type:inline-size}
 .meta-h{display:flex;align-items:flex-start;gap:8px}
 .meta-h>span{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;margin-right:8px;overflow-wrap:anywhere}
 .meta-h h1{margin:0;font-size:var(--fs-page);line-height:30px;font-weight:var(--fw-bold);color:var(--w-text-strong)}
@@ -1269,9 +1302,6 @@ button.lin-fx:hover,.lin-fx.on,button.lin-fx.on:hover{background:var(--pri);colo
   letter-spacing:0;white-space:pre-wrap;overflow-wrap:anywhere}
 .meta-chip{height:26px;padding:0 10px;border:1px solid var(--line);border-radius:var(--r-s);font-size:var(--fs-cap)}
 .meta-chip:hover{background:var(--w-hover)}
-.meta-lines{display:flex;flex-direction:column;gap:6px;font:var(--fs-cap)/20px var(--mono);letter-spacing:0;overflow-wrap:anywhere}
-.meta-lines>div{display:flex;flex-wrap:wrap;align-items:center;gap:2px 10px}.meta-lines .ic{flex:none;color:var(--faint)}
-.meta-lines:not(.all)>div:nth-child(n+4){display:none}
 /* 값 */
 .meta-val{margin-top:10px;padding:14px 16px 14px 20px;border-radius:var(--r-m);background:var(--w-bg)}
 .meta-val-h{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
@@ -1282,25 +1312,35 @@ button.lin-fx:hover,.lin-fx.on,button.lin-fx.on:hover{background:var(--pri);colo
 .meta-val .wc-table{margin-top:12px;font-size:var(--fs-sm)}.meta-val .wc-table__scroll{max-height:248px}
 .meta-val td{font-variant-numeric:tabular-nums}.meta-val th:last-child{width:50%}.meta-val td i{display:block;height:8px;border-radius:2px;background:var(--dm-svc)}
 .meta-cut{margin:8px 0 0;font-size:var(--fs-cap);color:var(--muted)}
-/* 계산 상세 — SQL 과 지표 정의를 나란히. 고른 부분은 양쪽에 같은 바탕을 준다 */
 .meta-pair.busy{opacity:.5}
+/* 계산 상세 — 조각마다 번호와 색(--g). 고른 조각과 그 짝만 진하고 나머지는 물러난다 */
 .mx{display:flex;flex-direction:column;gap:10px}
-.mx-keys{display:flex;flex-wrap:wrap;gap:4px}
-.mx-key{height:26px;padding:0 10px;border-radius:var(--r-s);background:var(--w-border-inner);font-size:var(--fs-sm);font-weight:var(--fw-med);color:#555}
+.g-src{--g:#168DD9}.g-join{--g:#7058DF}.g-cond{--g:#D9820B}.g-dim{--g:#12A150}.g-calc{--g:#E0457C}
+.mx-n{display:inline-grid;place-items:center;flex:none;width:16px;height:16px;border-radius:50%;background:var(--g);color:#fff;
+  font:700 10px/16px var(--sans);font-style:normal;letter-spacing:0;-webkit-user-select:none;user-select:none}
+.mx-keys{display:flex;flex-wrap:wrap;align-items:center;gap:4px;min-height:28px}
+.mx-key{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px 0 6px;border-radius:var(--r-s);background:var(--w-border-inner);
+  font-size:var(--fs-sm);font-weight:var(--fw-med);color:#555}
+.mx-key em{font-style:normal;font-size:var(--fs-cap);color:var(--muted)}
 .mx-key:hover{background:var(--line)}
-.mx-key[aria-pressed="true"]{background:var(--mx-on);color:#5C4200}
-.mx{--mx-on:#FFE9AE}
+.mx-key[aria-pressed="true"]{background:color-mix(in srgb,var(--g) 16%,#fff);color:var(--ink)}
+.mx-now{margin-left:auto;display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);color:var(--muted);white-space:nowrap}
+.mx-now b{font-weight:var(--fw-semi);color:var(--ink)}
 .mx-say{margin:0;font-size:var(--fs-sm);color:var(--muted)}
 .mx-two{display:grid;gap:1px;overflow:hidden;border:1px solid var(--line);border-radius:var(--r-m);background:var(--line)}
 @container (min-width:660px){.mx-two{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .mx-two section{display:flex;flex-direction:column;min-width:0;background:var(--surface)}
 .mx-h{display:flex;align-items:center;height:38px;padding:0 6px 0 16px;font-size:var(--fs-sm);font-weight:var(--fw-med)}
 .mx-h .iconbtn{width:28px;height:28px}
-.mx-two pre{max-height:268px;margin:0;padding:2px 0 14px;overflow:auto;font:var(--fs-cap)/20px var(--mono);letter-spacing:0;white-space:pre-wrap;overflow-wrap:anywhere}
-.mx-b{display:block;padding:0 16px}
+.mx-two pre{max-height:max(320px,calc(100vh - 430px));margin:0;padding:2px 0 14px;overflow:auto;font:var(--fs-cap)/22px var(--mono);letter-spacing:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.mx-b{display:block;position:relative;padding:0 16px 0 42px}
+.mx-b>.mx-n{position:absolute;left:14px;top:3px}
 .mx-b[data-p],.mx-c{cursor:pointer}
-.mx-b[data-p]:hover{background:var(--w-hover)}
-.mx-b.on,.mx-c.on{background:var(--mx-on)}
+.mx-b[data-p]:hover,.mx-b.peek{background:color-mix(in srgb,var(--g) 7%,#fff)}
+.mx-b.on{background:color-mix(in srgb,var(--g) 14%,#fff);box-shadow:inset 3px 0 0 var(--g)}
+.mx-c{background:color-mix(in srgb,var(--g) 12%,#fff)}
+.mx-c.on,.mx-c.peek{background:color-mix(in srgb,var(--g) 32%,#fff)}
+.mx.picked .mx-b:not(.on):not(:has(.on)){opacity:.4}
 .mx-c{border-radius:2px;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 /* 그래프 — 데이터맵과 같은 점 바탕·선. 네모는 모델, 둥근 것은 지표 */
 .meta-split{flex:1;min-height:0;display:flex}
@@ -2157,7 +2197,10 @@ button.lin-fx:hover,.lin-fx.on,button.lin-fx.on:hover{background:var(--pri);colo
 .cn-hits{margin-left:auto;font-size:var(--fs-sm);color:var(--muted)}
 .cn-hits b{color:var(--w-text-strong)}
 .cn-list{overflow:hidden}
-.cn-tb table{min-width:1120px}
+.cn-tb table{min-width:640px}
+.cn-tb th:nth-child(3){text-align:center}
+.cn-ck{display:inline-flex;vertical-align:middle}
+.cn-good{color:var(--w-success)}
 .cn-tb th,.cn-tb .wc-table__check{overflow:visible}
 .cn-tb input{width:16px;height:16px;margin:0;vertical-align:middle;accent-color:var(--dm-svc-ink);cursor:pointer}
 .cn-tb td.mono{font-size:var(--fs-sm);color:var(--muted)}

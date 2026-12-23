@@ -4,17 +4,13 @@
 정제는 dbt 모델이 한다. 타입 캐스팅조차 하지 않고 문자열로 두는 것이 기본이다.
 여기서 한 줄이라도 변환하면 가공 로직이 두 군데로 갈라져 계보가 끊긴다.
 
-적재는 Databricks SQL 창고가 한다. 행을 Parquet 파일 하나로 만들어 Unity Catalog
-볼륨(<스키마>.landing)에 올리고, 그 파일을 read_files 로 읽어 Delta 테이블에 넣는다.
-행마다 INSERT 를 보내는 것보다 수십 배 빠르고, 타입이 파일에 적혀 있어 Databricks 가
-추측하지 않는다(값은 전부 문자열이다). 올린 파일은 적재가 끝나면 지운다 — 데이터는
-이미 Delta 에 있고, 남겨 두면 덧붙이기마다 볼륨만 불어난다.
+적재는 이 컴퓨터의 창고(DuckLake)에 바로 한다. 행을 Arrow 로 만들어 넘기면 DuckDB 가
+Parquet 파일로 쓴다. 값은 전부 문자열이라 타입을 추측하지 않는다.
 
-전체 교체(overwrite)는 CREATE OR REPLACE 로 한다 — Delta 커밋이라 읽는 쪽은 교체
-도중에도 이전 판을 본다. 덧붙임(append)은 INSERT BY NAME 으로 컬럼 순서에 기대지 않는다.
+전체 교체(overwrite)는 CREATE OR REPLACE 로 한다 — 읽는 쪽은 교체 도중에도 이전 판을
+본다. 덧붙임(append)은 INSERT BY NAME 으로 컬럼 순서에 기대지 않는다.
 
-수집 태스크는 dbt 빌드 태스크와 같은 Airflow 풀(warehouse_write)에 넣는다.
-동시 커밋 수를 한곳에서 조이는 손잡이다. daggen 참고.
+dbt 빌드와 겹치지 않게 줄을 선다(warehouse.WRITE).
 """
 
 from __future__ import annotations
@@ -22,18 +18,15 @@ from __future__ import annotations
 import csv
 import io
 import json
-import os
 import re
-import tempfile
 import time
-import uuid
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
-from . import dbtproj, store, warehouse
-from .config import RAW_SCHEMA
+from . import config, dbtproj, store, warehouse
+from .config import LAKE
 from .errors import ApiError
 
 # 표본 조회에서 읽을 최대 행수. 스키마 추론과 미리보기에만 쓴다.
@@ -518,6 +511,8 @@ def resolve_auth(cfg: dict[str, Any]) -> dict[str, Any]:
         raise ApiError("INVALID_ARGUMENT",
                        "커넥터의 자격증명을 찾을 수 없습니다. "
                        "삭제되었을 수 있습니다. 편집에서 자격증명을 다시 선택해 주세요.")
+    if not (cred.get("secret") or "").strip():
+        raise ApiError("INVALID_ARGUMENT", f"자격증명 「{cred['name']}」에 인증 값이 없습니다. 자격증명 관리에서 입력해 주세요.")
     kind = cred["kind"]
     out = {"kind": kind, "name": cred["param"] or auth.get("name") or ""}
     if kind == "bearer":
@@ -761,7 +756,7 @@ def apply_dedupe(rows: list[dict[str, Any]], dedupe: str) -> tuple[list[dict[str
     """중복 기준이 같은 행은 마지막 것만 남긴다. (남은 행, 버린 수)
 
     **이번에 적재하는 묶음 안에서만 본다.** 이미 테이블에 들어가 있는 행과는
-    비교하지 않는다 — Delta 에서 그것을 하려면 기존 데이터를 읽어 병합(merge)해야
+    비교하지 않는다 — 그것을 하려면 기존 데이터를 읽어 병합(merge)해야
     하고, 그건 «원본을 그대로 넣는다» 는 수집의 약속을 넘어선다.
 
     그래서 이 설정이 «완전한 유일성» 을 뜻하는 경우는 전체 교체(overwrite)일 때다.
@@ -799,62 +794,39 @@ def load(table_name: str, rows: list[dict[str, Any]],
     스키마가 이미 있는 테이블과 다르면 «컬럼이 늘어난 경우»만 허용하지 않고
     실패시킨다. 조용히 맞추면 어긋난 데이터가 그대로 쌓인다.
     """
-    import pyarrow.parquet as pq
-
     rows, dropped = apply_dedupe(rows, dedupe)
-    full = f"{RAW_SCHEMA}.{table_name}"
+    full = f"{config.RAW_SCHEMA}.{table_name}"
     # 한 번의 적재는 같은 시각을 갖는다. 행마다 다시 찍으면 같은 배치가 초 단위로
     # 갈라져, 최신 행을 고를 때 배치가 아니라 행 순서를 따르게 된다.
     arrow = to_arrow(rows, columns, _now().isoformat(timespec="seconds"))
 
-    cat = warehouse.catalog()
-    schema = f"`{cat}`.`{RAW_SCHEMA}`"
-    qualified = f"{schema}.`{table_name}`"
-    with tempfile.TemporaryDirectory(prefix="datamates_ingest_") as tmp:
-        local = os.path.join(tmp, "batch.parquet")
-        pq.write_table(arrow, local)
-        # 파일 이름을 적재마다 다르게 한다. 같은 테이블에 두 적재가 겹쳐도 서로의 파일을 덮지 않는다.
-        remote = f"/Volumes/{cat}/{RAW_SCHEMA}/landing/{table_name}-{uuid.uuid4().hex}.parquet"
-        # schemaEvolutionMode => 'none': read_files 가 기본으로 붙이는 여분 컬럼(_rescued_data)을 막는다.
-        incoming = (f"read_files('{remote}', format => 'parquet', "
-                    f"schemaEvolutionMode => 'none')")
-
-        con = warehouse.open_connection(write=True, staging_dir=tmp)
-        cur = con.cursor()
+    schema = f"{LAKE}.{warehouse.quote(config.RAW_SCHEMA)}"
+    qualified = f"{schema}.{warehouse.quote(table_name)}"
+    with warehouse.WRITE:
+        cur = warehouse.cursor()
         try:
             cur.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
-            cur.execute(f"CREATE VOLUME IF NOT EXISTS {schema}.`landing`")
-            cur.execute(f"SELECT column_name FROM `{cat}`.information_schema.columns "
-                        "WHERE table_schema = ? AND table_name = ?", [RAW_SCHEMA, table_name])
-            have = {r[0] for r in cur.fetchall()}
+            have = set(warehouse.columns(full))
             exists = bool(have)
+            want = set(arrow.schema.names)
+            if exists and want != have:
+                raise ApiError(
+                    "VALIDATION_FAILED",
+                    f"{full} 의 컬럼이 기존 테이블과 다릅니다. "
+                    f"추가된 컬럼: {', '.join(sorted(want - have)) or '없음'} / "
+                    f"제거된 컬럼: {', '.join(sorted(have - want)) or '없음'}. "
+                    f"스키마를 확인하고 다시 저장해 주세요.")
 
-            if exists:
-                want = set(arrow.schema.names)
-                if want != have:
-                    raise ApiError(
-                        "VALIDATION_FAILED",
-                        f"{full} 의 컬럼이 기존 테이블과 다릅니다. "
-                        f"추가된 컬럼: {', '.join(sorted(want - have)) or '없음'} / "
-                        f"제거된 컬럼: {', '.join(sorted(have - want)) or '없음'}. "
-                        f"스키마를 확인하고 다시 저장해 주세요.")
-
-            cur.execute(f"PUT '{local}' INTO '{remote}' OVERWRITE")
-            try:
-                if not exists:
-                    cur.execute(f"CREATE TABLE {qualified} AS SELECT * FROM {incoming}")
-                elif mode == "overwrite":
-                    # Delta 커밋이라 원자적이다 — 읽는 쪽은 교체가 끝나기 전까지 이전 판을 본다.
-                    cur.execute(f"CREATE OR REPLACE TABLE {qualified} AS SELECT * FROM {incoming}")
-                else:
-                    # BY NAME: 컬럼 «이름» 으로 맞춘다. 위에서 집합이 같음을 확인했으므로
-                    # 순서가 달라도 어긋나지 않는다.
-                    cur.execute(f"INSERT INTO {qualified} BY NAME SELECT * FROM {incoming}")
-            finally:
-                cur.execute(f"REMOVE '{remote}'")
+            cur.register("incoming", arrow)
+            if not exists or mode == "overwrite":
+                # 커밋이 원자적이다 — 읽는 쪽은 교체가 끝나기 전까지 이전 판을 본다.
+                cur.execute(f"CREATE OR REPLACE TABLE {qualified} AS SELECT * FROM incoming")
+            else:
+                # BY NAME: 컬럼 «이름» 으로 맞춘다. 위에서 집합이 같음을 확인했으므로
+                # 순서가 달라도 어긋나지 않는다.
+                cur.execute(f"INSERT INTO {qualified} BY NAME SELECT * FROM incoming")
         finally:
             cur.close()
-            con.close()
 
     out = {"table": full, "rows": len(rows), "mode": mode, "created": not exists}
     if dropped:
@@ -915,14 +887,14 @@ def run_job(job: dict[str, Any], text: str | None = None) -> dict[str, Any]:
     한 번에 다 돌지 못할 만큼 크면(max_calls_per_run) 돈 데까지만 하고
     remaining=true 로 알린다. 호출자가 다시 부르면 이어서 간다.
 
-    행이 0이면 적재하지 않고 rows=0 으로 돌려준다. 호출자(수집 DAG)는 이때
-    태스크를 건너뛰어 Asset 이벤트가 나가지 않게 한다 — 바뀐 게 없는데
+    행이 0이면 적재하지 않고 rows=0 으로 돌려준다. 호출자(실행기)는 이때
+    데이터 이벤트를 내지 않는다 — 바뀐 게 없는데
     후행 파이프라인을 깨우면 빈 실행만 쌓인다.
     """
     if job["kind"] != "api":
         rows = parse_file(text or "", job["config"], limit=0)
         if not rows:
-            return {"table": f"{RAW_SCHEMA}.{job['target']}", "rows": 0,
+            return {"table": f"{config.RAW_SCHEMA}.{job['target']}", "rows": 0,
                     "mode": job["mode"], "created": False}
         columns = job.get("columns") or infer_columns(rows)
         return load(job["target"], rows, columns, job["mode"], job.get("dedupe") or "")
@@ -969,7 +941,7 @@ def run_job(job: dict[str, Any], text: str | None = None) -> dict[str, Any]:
             store.ingest_mark(job["id"], covered.isoformat())
 
     out: dict[str, Any] = {
-        "table": f"{RAW_SCHEMA}.{job['target']}", "rows": total_rows,
+        "table": f"{config.RAW_SCHEMA}.{job['target']}", "rows": total_rows,
         "mode": job["mode"], "created": created,
         "calls": total_calls, "pages": total_pages, "groups": len(plan),
     }
@@ -1010,7 +982,7 @@ def sync_sources(jobs: list[dict[str, Any]] | None = None) -> None:
     """
     jobs = store.ingest_jobs() if jobs is None else jobs
 
-    path = dbtproj.SOURCES_PATH
+    path = dbtproj._sources_path()
     prev = path.read_text() if path.exists() else None
     dbtproj.write_sources(source_tables(jobs))
     try:

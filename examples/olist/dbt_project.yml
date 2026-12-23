@@ -2,7 +2,7 @@
 #   silver  Bronze(원본 문자열)에 타입만 입힌 표. 테이블·컬럼 이름은 원본과 같다 —
 #           시맨틱 정의와 평가셋이 이 이름을 쓴다.
 #   gold    분석용 마트(models/marts). Data Mates 화면에서 만든 모델도 이 폴더에 쓰인다.
-#   ops     Elementary 실행 이력과 테스트 실패 행.
+#   ops     테스트 실패 행.
 name: olist
 version: "1.0"
 config-version: 2
@@ -16,14 +16,7 @@ models:
     +materialized: table
     marts:
       +schema: gold
-  elementary:
-    +schema: ops
 
 data_tests:
   # store_failures 를 켠 테스트의 실패 행 테이블이 가는 곳.
   +schema: ops
-
-flags:
-  # Elementary 가 테스트 결과(실패 행 수 등)를 모으려면 dbt 기본 materialization 을
-  # 패키지가 덮어쓸 수 있어야 한다.
-  require_explicit_package_overrides_for_builtin_materializations: false

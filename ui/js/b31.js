@@ -49,7 +49,7 @@ function grpTag(x, style) {
    별도의 화면을 두면 «마트를 또 만드는 곳» 처럼 읽히는데, 실제로는 모델에
    상태를 부여하는 일이라 데이터 모델 화면 안에 있어야 한다. */
 MENUS.forEach(m => { if (m.id === 'modeling') m.label = '데이터 모델'; });
-/* 홈의 서비스 카드. 카드마다 그 서비스가 지금 갖고 있는 것 하나를 숫자로 보여 준다.
+/* 홈의 서비스 아이콘. 아래에 그 서비스가 지금 갖고 있는 것 하나를, 실패가 있으면 아이콘 귀퉁이에 건수를 보여 준다.
 
    뒤에 로드되는 파일의 값(ING·ANA·QUAL·META)을 try 로 감싸는 이유 — b49 가 로드 도중
    render() 를 한 번 부르는데, 그 시점에 api.js·b53·b58 은 아직 실행 전이라 const 가 TDZ 다.
@@ -61,31 +61,30 @@ function homeApps() {
   const tryN = (fn) => { try { const v = fn(); return v == null ? null : v; } catch (e) { return null; } };
   const nErr = (n) => n || 0;
   const CARDS = [
-    ['ingest', '외부 데이터를 가져와 SOURCE로 적재합니다.', '커넥터',
+    ['ingest', '커넥터',
       tryN(() => ING.length), nErr(tryN(() => ING.filter(j => j.status === 'err').length))],
-    ['modeling', 'SOURCE로 DATA MODEL을 정의합니다.', 'DATA MODEL',
+    ['modeling', '모델',
       D.filter(d => d.kind === 'model' && !d.isMart).length, 0],
-    ['pipeline', '모델의 실행 일정과 순서를 관리합니다.', '파이프라인',
+    ['pipeline', '파이프라인',
       PIPES.length, PIPES.filter(p => p.status === 'err').length],
-    ['quality', '규칙으로 데이터 품질을 검증합니다.', '검증 통과율', tryN(() => {
+    ['quality', '통과율', tryN(() => {
       if (!QUAL.dash && !QUAL.error) qLoad();
       return QUAL.dash && QUAL.dash.score != null ? qpct(QUAL.dash.score, 1) : null;
     }), nErr(tryN(() => QUAL.dash.errCount))],
-    ['analytics', 'DATA MART로 차트와 대시보드를 생성합니다.', '대시보드', tryN(() => {
+    ['analytics', '대시보드', tryN(() => {
       if (!ANA.data && !ANA.error) anaLoad(false);
       return ANA.data.dashboards.length;
     }), 0],
-    ['metadata', '모델 설명과 지표를 한곳에서 관리합니다.', '지표', tryN(() => {
+    ['metadata', '지표', tryN(() => {
       if (!META.graph) metaLoad();
       return META.graph.configured ? metaAll(META.graph).length : null;
     }), 0],
   ];
   const box = el('<nav class="home-apps" aria-label="서비스"></nav>');
-  CARDS.forEach(([id, desc, unit, n, bad]) => {
+  CARDS.forEach(([id, unit, n, bad]) => {
     const b = el(`<button class="home-app" data-service="${id}">
-      <span class="home-app-i">${svcIcon(id, 56)}${bad ? `<span class="bdg err"><span class="dt"></span>실패 ${bad}</span>` : ''}</span>
-      <b>${esc(MENUS.find(m => m.id === id).label)}</b><span class="home-app-d">${esc(desc)}</span>
-      <span class="home-app-n"><span>${esc(unit)}</span><em>${n == null ? '—' : n}</em></span></button>`);
+      <span class="home-app-i">${svcIcon(id, 108)}${bad ? `<span class="dot-n" title="실패 ${bad}" aria-label="실패 ${bad}">${bad}</span>` : ''}</span>
+      <b>${esc(MENUS.find(m => m.id === id).label)}</b><span class="home-app-n">${esc(unit)} ${n == null ? '—' : n}</span></button>`);
     b.onclick = () => go(id);
     box.appendChild(b);
   });
@@ -126,9 +125,8 @@ HELP.analytics = { t: '데이터 분석', items: [
 HELP.home.t = '홈';
 HELP.home.items = [
   '서비스는 하나의 흐름입니다 — 데이터 수집 → 데이터 모델 → 데이터 파이프라인 → 데이터 품질 → 데이터 분석.',
-  '카드를 선택하면 해당 서비스로 이동합니다. 숫자는 서비스별 등록 건수입니다.',
-  '어느 화면에서든 왼쪽 위의 격자 버튼으로 다른 서비스로 이동할 수 있습니다.',
-  '요약 카드에서 실행 실패·검증 실패·수집 지연 건수를 확인합니다.',
+  '아이콘을 누르면 해당 서비스로 이동합니다. 아래 숫자는 등록 건수이고, 귀퉁이의 빨간 숫자는 실패 건수입니다.',
+  '어느 화면에서든 왼쪽 아이콘으로 다른 서비스로 이동할 수 있습니다.',
   '어느 화면에서든 지금 보고 있는 객체의 이전 단계와 다음 단계를 함께 볼 수 있습니다.'];
 
 /* 흔들리던 표기를 한 번에 정리한다.

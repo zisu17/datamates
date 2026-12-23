@@ -41,6 +41,14 @@ function go(page, arg) {
   render();
 }
 
+/* 다시 그려도 목록과 상세가 보던 자리에 남는다. [찾는 법, 무엇을 보고 있는가] — 보는 것이 같을 때만 되돌린다
+   (다른 모델을 고르거나 탭을 바꾸면 처음부터 본다). */
+const KEEP_SCROLL = [
+  ['#mList', () => S.page],
+  ['#plList', () => S.page],
+  ['.dock-scroll', () => [S.page, S.sel, S.dockTab, S.openPipe, S.pipeNodeK, S.pipeTab, S.plSel, S.plDockTab].join('|')],
+];
+let listSel = null;      // 카탈로그에서 마지막으로 보이게 한 모델
 function render() {
   $$('.menu,.lin-tx').forEach(x => x.remove());   // 떠 있는 드롭다운은 앵커를 잃으므로 렌더마다 정리
   const r = R();
@@ -50,8 +58,11 @@ function render() {
   app.classList.toggle('nar', t.nar);
   app.classList.toggle('xnar', t.xnar);
   markService();
+  const kept = KEEP_SCROLL.map(([q]) => { const e = $(q, app); return e && e.scrollTop ? [e.scrollTop, e.__sig] : null; });
   app.innerHTML = '';
-  app.appendChild(topbar());
+  app.classList.toggle('on-home', S.page === 'home');
+  app.classList.toggle('lp-float', S.page !== 'home' && !pinned());
+  app.appendChild(rail());
   const shell = el('<div class="shell"></div>');
   shell.appendChild(sidebar());
   const main = el('<div class="main"></div>');
@@ -70,23 +81,35 @@ function render() {
   app.classList.toggle('lin-view', S.page === 'modeling' && S.mView === 'graph');
   app.classList.toggle('pipe-view', S.page === 'pipeline' || S.page === 'ingest');
   // 다시 그린 캔버스에 보던 위치를 되돌린다 (DOM 에 붙은 뒤라야 한다)
+  KEEP_SCROLL.forEach(([q, sig], i) => {
+    const e = $(q, app);
+    if (!e) return;
+    e.__sig = sig();
+    if (kept[i] && kept[i][1] === e.__sig) e.scrollTop = kept[i][0];
+  });
+  /* 맵에서 고른 모델이 카탈로그에서 가려져 있으면 보이는 데까지만 옮긴다. 고른 것이 바뀔 때 한 번만 —
+     그 뒤에 목록을 직접 내린 것은 건드리지 않는다. */
+  const list = $('#mList', app), row = list && S.sel !== listSel && $('.tg-r.i.on', list);
+  if (list) listSel = S.sel;
+  if (row) {
+    const a = list.getBoundingClientRect(), b = row.getBoundingClientRect();
+    if (b.top < a.top) list.scrollTop -= a.top - b.top + 8;
+    else if (b.bottom > a.bottom) list.scrollTop += b.bottom - a.bottom + 8;
+  }
   $$('.cv').forEach(c => c.cv.restore());
-  if (S.page === 'modeling') linReveal();
 }
 
 /* 좁은 화면에서는 좌우 패널을 접어 캔버스를 확보한다 */
 function applyTierDefaults() {
-  const w = window.innerWidth, t = widthTier();
-  if (t.xnar) { S.leftOpen = false; S.rightOpen = false; }      // 상세는 오버레이로 열림
-  else if (w < 1340) { S.leftOpen = false; S.rightOpen = true; } // 데이터 목록은 필요할 때 펼침
-  else { S.leftOpen = true; S.rightOpen = true; }
+  S.leftOpen = true;                    // 상세 사이드바는 접지 않는다 — 고정하지 않은 서비스에서는 화면 위에 뜬다(pinned)
+  S.rightOpen = !widthTier().xnar;      // 좁으면 오른쪽 상세는 오버레이로 열린다
   S.mPanelOpen = true;
 }
 /* 캔버스 폭이 부족하면 보조 버튼을 더보기로 넘긴다 */
 
 function barBudget() {
-  const left = S.leftOpen ? S.leftW : 52;
-  return window.innerWidth - left;
+  const left = pinned() ? S.leftW : 0;
+  return appW() - left;
 }
 
 /* 창 크기가 바뀌면 폭 단계와 연결선 위치를 다시 맞춘다 */
@@ -96,7 +119,7 @@ window.addEventListener('resize', () => {
   _rzT = setTimeout(() => {
     const app = $('#app'); if (!app) return;
     const t = widthTier();
-    const sig = (t.xnar ? 'x' : t.nar ? 'n' : window.innerWidth < 1340 ? 'm' : 'w');
+    const sig = (t.xnar ? 'x' : t.nar ? 'n' : appW() < 1340 ? 'm' : 'w');
     app.classList.toggle('nar', t.nar);
     app.classList.toggle('xnar', t.xnar);
     if (sig !== window.__tier) { window.__tier = sig; applyTierDefaults(); render(); return; }
@@ -111,79 +134,77 @@ function markService() {
   if (root.dataset.service === id) return;
   root.dataset.service = id;
   const m = MENUS.find(x => x.id === id);
-  document.title = m ? `${m.label} · DATA MATES` : 'DATA MATES';
+  root.style.setProperty('--svc-n', JSON.stringify(m ? m.label : ''));      // 왼쪽 칸 맨 위의 서비스 이름(app.css)
+  document.title = m ? `${m.label} · datamates` : 'datamates';
   const mark = $('#' + (id ? 'svc-' + id : 'dm-mark')), icon = $('link[rel="icon"]');
   if (mark && icon) icon.href = 'data:image/svg+xml,' + encodeURIComponent(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${mark.innerHTML}</svg>`);
 }
 
-/* 전역 머리줄 — 여섯 서비스가 같은 띠를 쓴다. 왼쪽 격자 버튼이 서비스를 옮기는 통로이고,
-   그 옆에 지금 서비스의 아이콘과 이름이 온다. 워드마크는 어디서나 홈으로 간다. */
-function topbar() {
-  const cur = MENUS.find(m => m.id === S.page && m.id !== 'home');
+/* 앱 틀 — 맥 창에는 제목줄이 없고 창 단추가 화면 왼쪽 위에 얹힌다. 서비스 화면에는 왼쪽 아이콘 줄이,
+   홈에는 위쪽 한 줄이 붙는다. 도움말·알림·환경 설정은 어느 쪽에서나 여기 있다(환경 설정은 맥 메뉴의 ⌘, 로도 열린다). */
+const RAIL_N = { ingest: '수집', modeling: '모델', pipeline: '파이프라인', quality: '품질', analytics: '분석', metadata: '메타' };
+function rail() {
+  const home = S.page === 'home';
   const nNoti = NOTIS.filter(n => n.k === 'err' || n.k === 'warn').length;
-  const t = el(`<header class="top">
-    <button class="iconbtn" id="btnApps" title="서비스 전환" aria-label="서비스 전환" aria-expanded="false">${ic('grid')}</button>
-    ${cur ? `<div class="top-id">${svcIcon(cur.id, 36)}<span class="top-n">${esc(cur.label)}</span><i></i>
-      <button id="brandHome" title="홈으로" aria-label="홈으로">${wordmark('sm')}</button></div>`
-    : `<button class="brand" id="brandHome" aria-label="DATA MATES 홈"><svg class="brand-m" viewBox="0 0 64 64"
-      aria-hidden="true"><use href="#dm-mark"/></svg>${wordmark()}</button>`}
-    <button class="iconbtn sp" id="btnHelp" title="도움말" aria-label="도움말" aria-expanded="false">${ic('help')}</button>
+  const t = el(`<header class="rail">
+    ${home ? '' : `<button class="rail-h" title="홈으로" aria-label="홈으로"><svg width="34" height="34" viewBox="0 0 64 64"
+      aria-hidden="true"><use href="#dm-mark"/></svg></button>
+    <nav class="rail-g" aria-label="서비스">${MENUS.filter(m => m.id !== 'home' && R().menus.includes(m.id)).map(m =>
+      `<button data-svc="${m.id}" title="${esc(m.label)}" aria-label="${esc(m.label)}" ${S.page === m.id ? 'aria-current="page"' : ''}>${
+        svcIcon(m.id, 38)}<span>${RAIL_N[m.id]}</span></button>`).join('')}</nav>`}
+    <div class="rail-b"><button class="iconbtn" id="btnHelp" title="도움말" aria-label="도움말" aria-expanded="false">${ic('help')}</button>
     <button class="iconbtn" id="btnNoti" title="알림" aria-label="알림${nNoti ? ` ${nNoti}건` : ''}" aria-expanded="false">${ic('bell')}${
       /* 개수는 볼 알림(실패·주의)이 있을 때만 — 늘 떠 있으면 «알림 있음» 을 알릴 수 없다 */
       nNoti ? `<span class="dot-n">${nNoti}</span>` : ''}</button>
-    <button class="iconbtn" id="btnMe" title="계정" aria-label="계정" aria-expanded="false"><span class="top-acc">${ic('user')}</span></button>
+    <button class="iconbtn" id="btnSet" title="환경 설정" aria-label="환경 설정">${ic('set')}</button></div>
   </header>`);
-  $('#brandHome', t).onclick = () => { if (S.page !== 'home') go('home'); };
-  $('#btnApps', t).onclick = (e) => appsPop(e.currentTarget);
+  if (!home) $('.rail-h', t).onclick = () => go('home');
+  $$('[data-svc]', t).forEach(b => b.onclick = () => { if (S.page !== b.dataset.svc) go(b.dataset.svc); });
   $('#btnHelp', t).onclick = (e) => openHelp(e.currentTarget);
   $('#btnNoti', t).onclick = (e) => notiPop(e.currentTarget);
-  $('#btnMe', t).onclick = (e) => {
-    const p = hpop(e.currentTarget, 'me', `<button class="hpop-m">${ic('set')}환경 설정</button>`);
-    if (p) $('button', p).onclick = () => { hpopClose(); settingsModal(); };
-  };
+  $('#btnSet', t).onclick = () => { hpopClose(); settingsModal(); };
   return t;
 }
 
-/* 머리줄에서 여는 상자 — 한 번에 하나만 열린다. 같은 버튼을 다시 누르거나, 바깥을 누르거나,
+/* 창 끌기 — 제목줄이 없으니 맨 위 58px(위쪽 띠 10 + 첫 줄 48)의 빈 곳을 잡고 창을 옮긴다. 두 번 누르면 확대다.
+   실제로 옮기는 일은 맥이 한다(desktop/app.py). 브라우저로 열면 아무 일도 없다. */
+document.addEventListener('mousedown', (e) => {
+  const api = window.pywebview && window.pywebview.api;
+  if (!api || !api.drag || e.button || e.clientY >= 58) return;
+  if (e.target.closest('button,a,input,select,textarea,label,[draggable="true"],.scrim,.hpop,.menu')) return;
+  if (!['auto', 'default'].includes(getComputedStyle(e.target).cursor)) return;      // 누를 수 있는 것 · 폭 조절 · 지도
+  if (e.detail > 1) api.zoom(); else api.drag();
+});
+
+/* 앱 틀에서 여는 상자(도움말 · 알림) — 한 번에 하나만 열린다. 같은 버튼을 다시 누르거나, 바깥을 누르거나,
    Esc 를 누르면 닫힌다. 이미 열려 있던 버튼이면 닫고 null 을 돌려준다. */
 function hpopClose() {
   $$('.hpop').forEach(x => x.remove());
-  $$('.top [aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+  $$('.rail [aria-expanded="true"]').forEach(b => b.setAttribute('aria-expanded', 'false'));
 }
 function hpop(btn, cls, html) {
   const again = btn.getAttribute('aria-expanded') === 'true';
   hpopClose();
   if (again) return null;
   const p = el(`<div class="hpop ${cls}">${html}</div>`);
-  $('.top').appendChild(p);
+  $('.rail').appendChild(p);
   btn.setAttribute('aria-expanded', 'true');
   return p;
 }
 document.addEventListener('mousedown', (e) => {
-  if ($('.hpop') && !e.target.closest('.hpop, .top [aria-expanded="true"]')) hpopClose();
+  if ($('.hpop') && !e.target.closest('.hpop, .rail [aria-expanded="true"]')) hpopClose();
 });
 document.addEventListener('keydown', (e) => {
-  const b = e.key === 'Escape' && $('.top [aria-expanded="true"]');
+  const b = e.key === 'Escape' && $('.rail [aria-expanded="true"]');
   if (b) { hpopClose(); b.focus(); }
 });
 
-function appsPop(btn) {
-  const p = hpop(btn, 'apps', `<button class="apps-h" title="홈으로"><svg width="20" height="20" viewBox="0 0 64 64"
-      aria-hidden="true"><use href="#dm-mark"/></svg>${wordmark('md')}</button>
-    <nav class="apps-g" aria-label="서비스">${MENUS.filter(m => m.id !== 'home' && R().menus.includes(m.id)).map(m =>
-      `<button class="apps-i" data-svc="${m.id}" ${S.page === m.id ? 'aria-current="page"' : ''}>${svcIcon(m.id, 56)}${esc(m.label)}</button>`).join('')}</nav>`);
-  if (!p) return;
-  $('.apps-h', p).onclick = () => go('home');
-  $$('[data-svc]', p).forEach(b => b.onclick = () => { if (S.page === b.dataset.svc) hpopClose(); else go(b.dataset.svc); });
-}
-
-/* 서비스 메뉴(왼쪽) — 수집 · 품질 · 분석 · 메타 관리가 함께 쓴다.
+/* 서비스 메뉴(왼쪽) — 수집 · 품질 · 분석 · 메타데이터 관리가 함께 쓴다.
    act {label, go} 는 그 서비스에서 가장 자주 하는 일, groups 는 [묶음 이름, [{label, icon, n, on, go}]].
-   접기 상태(S.leftOpen)는 모델·파이프라인의 왼쪽 목록과 같이 움직인다. */
+   모델·파이프라인의 왼쪽 목록과 함께 «상세 사이드바»(.lpane)다 — 고정하거나 띄운다(pinBtn). */
 function svcNav(act, groups) {
-  const open = S.leftOpen;
-  const nav = el(`<nav class="svc-nav ${open ? '' : 'closed'}" aria-label="서비스 메뉴"></nav>`);
+  const nav = el(`<nav class="svc-nav lpane" aria-label="서비스 메뉴"></nav>`);
   if (act) {
     const b = el(`<button class="svc-act" title="${esc(act.label)}">${ic('plus')}<span>${esc(act.label)}</span></button>`);
     b.onclick = act.go;
@@ -199,16 +220,51 @@ function svcNav(act, groups) {
     });
     nav.appendChild(g);
   });
-  nav.appendChild(foldBtn('leftOpen'));
+  nav.appendChild(pinBtn());
   return nav;
 }
-/* 왼쪽 메뉴·목록 접기 — key 는 펼침 여부를 담는 S 의 이름 */
-function foldBtn(key) {
-  const t = S[key] ? '왼쪽 접기' : '왼쪽 펼치기';
-  const f = el(`<button class="iconbtn svc-fold" title="${t}" aria-label="${t}">${ic(S[key] ? 'chevll' : 'chevrr')}</button>`);
-  f.onclick = () => { S[key] = !S[key]; render(); };
-  return f;
+/* 상세 사이드바(.lpane) 고정 — 서비스마다 따로 기억한다. 고정하지 않은 서비스에서는 아이콘 줄만 보이고,
+   아이콘 줄에 마우스를 가져가면 사이드바가 화면 위로 나온다(app.css lp-float). ⌘\ 로도 바꾼다. */
+const PIN = (() => { try { return JSON.parse(localStorage.getItem('datamates.pin')) || {}; } catch (e) { return {}; } })();
+const pinned = () => !!PIN[S.page];
+function lpPin(on) {
+  PIN[S.page] = on;
+  try { localStorage.setItem('datamates.pin', JSON.stringify(PIN)); } catch (e) { /* 기억하지 못해도 이번에는 된다 */ }
+  render();
 }
+function pinBtn() {
+  const on = pinned(), t = on ? '고정 해제' : '고정';
+  const b = el(`<button class="iconbtn lp-pin" title="${t}  ⌘\\" aria-label="상세 사이드바 ${t}" aria-pressed="${on}">${ic('pin')}</button>`);
+  b.onclick = () => lpPin(!on);
+  return b;
+}
+document.addEventListener('keydown', (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key === '\\' && S.page !== 'home') { e.preventDefault(); lpPin(!pinned()); }
+});
+
+/* 띄운 사이드바를 보일지 — 아이콘 줄의 서비스 아이콘 구역이나 사이드바 위에 마우스가 있는 동안이다.
+   다시 그려도(render) 이어지도록 요소가 아니라 좌표로 본다. 스치기만 해도 튀어나오지 않게 조금 기다렸다 열고,
+   나갈 때도 잠깐 기다린다. 메뉴가 떠 있거나 사이드바 안에서 글자를 치는 동안에는 닫지 않는다. */
+let lpWant = false, lpT = null;
+function lpSet(on, ms) {
+  if (on === lpWant) return;
+  lpWant = on;
+  clearTimeout(lpT);
+  lpT = setTimeout(function go() {
+    const app = $('#app'), pane = $('.lpane'), f = document.activeElement;
+    if (!on && ($('.menu,.tg-pop') || (pane && pane.contains(f) && f.matches('input,textarea')))) { lpT = setTimeout(go, 400); return; }
+    app.classList.toggle('lp-peek', on);
+  }, ms);
+}
+document.addEventListener('mousemove', (e) => {
+  const app = $('#app');
+  if (e.buttons || !app.classList.contains('lp-float') || app.classList.contains('lp-hold')) return;      // 끄는 중 · 도움말이 잡고 있는 중
+  const pane = $('.lpane', app), foot = $('.rail-b', app);
+  const rail = e.clientX < 88 && e.clientY > 48 && (!foot || e.clientY < foot.getBoundingClientRect().top);
+  const over = rail || (app.classList.contains('lp-peek') && pane && e.clientX >= 88 && e.clientX < pane.getBoundingClientRect().right + 12);
+  lpSet(!!over, over ? 120 : 260);
+});
+document.documentElement.addEventListener('mouseleave', () => lpSet(false, 260));
 
 function sidebar() { return el('<nav class="side" aria-hidden="true"></nav>'); }
 

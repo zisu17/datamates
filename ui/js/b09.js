@@ -26,7 +26,7 @@ function dockInitH() { return Math.min(420, Math.round(window.innerHeight * 0.52
 
 
 function canvasInitZoom() {
-  const byW = window.innerWidth / 1440;
+  const byW = appW() / 1440;
   const byH = window.innerHeight / 900;
   const z = Math.min(byW, byH);
   return Math.max(0.65, Math.min(1, Math.round(z * 20) / 20));   // 0.05 단위

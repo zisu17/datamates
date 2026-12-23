@@ -303,15 +303,15 @@
   }
 
   pipeSidebar = function () {
-    const open = S.pipeSideOpen;
-    const aside = el(`<aside class="mod-l pl-side ${open ? '' : 'closed'}" style="${open ? `width:${S.leftW}px` : ''}" aria-label="파이프라인 목록">
+    const open = true;      // 접지 않는다 — 고정하거나 띄운다(b01 pinBtn)
+    const aside = el(`<aside class="mod-l pl-side lpane" style="${open ? `width:${S.leftW}px` : ''}" aria-label="파이프라인 목록">
       ${R().canPipeEdit ? `<button class="svc-act" id="plNew" title="데이터맵에서 실행할 모델을 선택해 파이프라인을 생성합니다.">${ic('plus')}<span>파이프라인 생성</span></button>` : ''}
       <div class="mod-l-body f1 col" style="min-height:0">
         <div class="pl-srch"><div class="srch">${ic('search')}
           <input class="inp" id="plQ" aria-label="파이프라인 검색" placeholder="이름으로 검색" value="${esc(S.plQ)}"></div></div>
         <div class="f1 col" style="overflow:auto;padding:2px 12px 12px" id="plList"></div>
       </div>${open ? '<div class="grip l" title="폭 조절"></div>' : ''}</aside>`);
-    aside.appendChild(foldBtn('pipeSideOpen'));
+    aside.appendChild(pinBtn());
     const nw = $('#plNew', aside);
     /* 실행할 모델은 데이터맵에서만 고른다 — 여기서는 그 자리로 데려간다 */
     if (nw) nw.onclick = () => { go('modeling'); toast('데이터맵에서 실행할 모델을 선택한 뒤 「파이프라인 생성」을 클릭해 주세요.'); };
@@ -552,7 +552,7 @@
         <span class="pl-n-w" style="color:${w.tone}">${esc(w.text)}</span>
         ${edit ? `<span class="pl-port i"></span><span class="pl-port o" data-pconn="${esc(n.id)}" title="드래그하여 후속 파이프라인에 연결"></span>` : ''}
       </div>`);
-      card.onclick = () => { S.plSel = n.id; S.plDockTab = 'info'; render(); };
+      card.onclick = () => { S.plSel = n.id; S.plDockTab = 'info'; cvForget('__pfScroll'); render(); };
       card.ondblclick = () => openPipeTab(n.id);
       card.oncontextmenu = (ev) => {
         const pp = PIPES.find(x => x.id === n.id);
@@ -569,7 +569,8 @@
     stage.appendChild(wrap);
     stage.appendChild(plLegend([['선행', '선행 작업'], ['후속', '후속 작업']]));
     box.appendChild(stage);
-    wireCanvas({ host: stage, wrap, w: L.w, h: L.h, zoom: 'pdagZoom', pos: '__pfScroll' });
+    wireCanvas({ host: stage, wrap, w: L.w, h: L.h, zoom: 'pdagZoom', pos: '__pfScroll',
+      sel: () => ({ ctx: 'deps', key: sel || null, el: sel ? $('.pf-n.sel', wrap) : null }) });
 
     /* ── 하단 상세 ── */
     if (selNode) box.appendChild(plFlowDock(selNode, d));

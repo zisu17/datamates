@@ -1,7 +1,7 @@
 
-@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400..700&display=swap');
-/* 워드마크 «datamates.» 열 글자만 받는다 */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@780&text=datamates.&display=swap');
+/* 글꼴은 앱 안에 있다(ui/fonts) — 인터넷이 없어도 같은 글꼴이고, 켤 때 글자 모양이 바뀌지 않는다.
+   Noto Sans KR 400–700 과 워드마크 «datamates.» 열 글자의 Inter 780. 받는 방법은 ui/fonts/README.md */
+@import url('../fonts/fonts.css');
 
 /* ── 서비스 테마 ───────────────────────────────────────────────
    svc 아이콘·스위치 / solid 채운 면 / ink 글자·체크 / soft 옅은 바탕.

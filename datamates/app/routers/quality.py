@@ -185,51 +185,6 @@ def dashboard() -> dict[str, Any]:
     }
 
 
-def backfill_rule_results(days: int = 90) -> dict[str, Any]:
-    """규칙 결과 이력을 Elementary 에서 한 번 채워 넣는다.
-
-    이력 테이블은 오늘부터 쌓이기 시작하므로, 그대로 두면 추이 그래프에 점이
-    하나뿐이다. 그런데 같은 사실이 이미 elementary_test_results 에 실행 단위로
-    남아 있다 — 규칙 id·상태·실패 행 수·검사 시각이 전부 있어 그대로 옮길 수 있다.
-
-    (규칙, 실행) 이 기본키라 몇 번 돌려도 안전하다. run_id 는 Elementary 쪽
-    실행 시각에서 만든다 — 같은 검사가 같은 시각에 두 번 기록되지 않는다.
-    Elementary 가 없거나 저장소가 닫혀 있으면 조용히 건너뛴다.
-    """
-    from .history import _rows, _since, el
-    try:
-        rows = _rows(f"""
-            select test_unique_id uid, status,
-                   coalesce(failures, 0) failures,
-                   unix_timestamp(detected_at) ran_at
-            from {el()}.elementary_test_results
-            where detected_at >= {_since(days)}
-              and test_unique_id is not null""")
-    except Exception as e:      # noqa: BLE001 — 이력이 없어도 서비스는 떠야 한다
-        return {"filled": 0, "skipped": str(e)[:200]}
-
-    keep = []
-    for r in rows:
-        st = (r.get("status") or "").lower()
-        keep.append({
-            "ruleUid": r["uid"],
-            "runId": f"el:{int(float(r['ran_at']))}",
-            "status": ("ok" if st in ("pass", "success")
-                       else "warn" if st == "warn"
-                       else "err" if st in ("fail", "error") else "unknown"),
-            "failures": int(r.get("failures") or 0),
-            "at": float(r["ran_at"]),
-        })
-    added = store.rule_results_add(keep)
-    return {"read": len(keep), "filled": added}
-
-
-@router.post("/history:backfill")
-def backfill(days: int = Query(90, ge=1, le=365)) -> dict[str, Any]:
-    """화면에서 이력을 다시 채우고 싶을 때. 멱등이라 몇 번 눌러도 안전하다."""
-    return backfill_rule_results(days)
-
-
 @router.get("/trend")
 def trend(days: int = Query(7, ge=1, le=90)) -> dict[str, Any]:
     """최근 N일 검증 통과율.
@@ -314,7 +269,7 @@ def violation_rows(rule_id: str, limit: int = Query(20, ge=1, le=200)) -> dict[s
 def run_quality(body: RunIn) -> dict[str, Any]:
     """다시 검증 — dbt test 를 직접 돌린다.
 
-    파이프라인 실행과 달리 모델을 다시 만들지 않으므로 Airflow 를 거치지 않는다.
+    파이프라인 실행과 달리 모델을 다시 만들지 않으므로 실행기를 거치지 않는다.
     """
     select = None
     if body.scope and body.scope != "all":
@@ -326,9 +281,6 @@ def run_quality(body: RunIn) -> dict[str, Any]:
 
     args = ["test"] + (["--select", select] if select else [])
     out = dbtproj.run_dbt(args, timeout=1800)
-    # 이 실행은 Airflow 를 거치지 않아서 결과가 파이프라인 이력에 안 남는다. Elementary 가
-    # 방금 기록한 결과를 규칙 이력으로 옮겨야 화면이 새 결과를 보여 준다(기동 때만 하던 일).
-    backfill_rule_results(1)
     state.invalidate()
     tail = (out.stdout + out.stderr).strip().splitlines()[-1:] or [""]
     return {"ok": out.returncode == 0, "scope": body.scope,

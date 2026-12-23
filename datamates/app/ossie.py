@@ -1,23 +1,22 @@
-"""시맨틱 정의 파일(Ossie) 편집 — 메타 관리 화면이 지표와 테이블 설명을 «초안» 으로 쓴다.
+"""지표 정의 파일(Ossie yaml) 편집 — 메타데이터 관리 화면이 지표와 테이블 설명을 «초안» 으로 쓴다.
 
-정본은 semantic-definitions 저장소(Git)다. 이 모듈은 그 저장소를 이 컴퓨터에 받아 둔 사본의
-정의 파일 하나만 고친다(DATAMATES_SEMANTIC_DIR + DATAMATES_SEMANTIC_DEFINITION).
-DataMates 가 dbt 프로젝트 파일을 쓰는 것과 같은 방식이다.
+파일은 둘이다(config.SEMANTIC_DIR).
+  <이름>.ossie.yaml            고치는 중인 정의. 화면에서 저장하면 여기에 초안으로 적힌다.
+  published/<이름>.ossie.yaml  승인된 정의. 화면이 보여 주는 지표와 어긋남 확인이 이것을 읽는다.
+approve() 가 초안을 승인으로 바꾸고 앞의 파일을 뒤로 복사한다. 혼자 쓰는 앱이라 검토자가 따로 없다.
 
-  - 화면에서 저장한 지표는 항상 draft 다. 승인은 Git PR 병합이고, 병합하면 CI 가 그래프에 게시한다.
   - 저장할 때마다 `t2s check --static` 으로 검사한다. 문제가 있으면 파일을 저장 전으로 되돌린다.
   - 저장 전에 값만 보려면 preview_metric 을 쓴다. 지표를 끼운 임시 사본으로 계산하고, 정의 파일은 그대로 둔다.
   - 파일 전체를 다시 쓰지 않는다. 고친 지표(나 설명) 한 덩어리와 정의 번호 한 줄만 바꾼다 —
     이 파일은 목록 들여쓰기가 두 가지로 섞여 있어, 통째로 다시 쓰면 수백 줄이 바뀐다.
-  - 게시된 정의와의 차이는 그래프(graphcheck.explore)와 견줘서 보여 준다.
 """
 
 from __future__ import annotations
 
 import io
 import json
-import os
 import re
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -28,7 +27,8 @@ from typing import Any
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 
-from . import graphcheck
+from . import config, graphcheck
+from .config import T2S_CMD, dbt_env
 from .errors import ApiError, not_found
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
@@ -40,9 +40,19 @@ _LOCK = threading.Lock()
 
 
 def path() -> Path | None:
-    base, rel = os.environ.get("DATAMATES_SEMANTIC_DIR", ""), os.environ.get("DATAMATES_SEMANTIC_DEFINITION", "")
-    p = Path(base) / rel if base and rel else None
-    return p if p and p.is_file() else None
+    return next(iter(sorted(config.SEMANTIC_DIR.glob("*.ossie.yaml"))), None)
+
+
+def published_path() -> Path | None:
+    """승인된 정의. 정의를 처음 넣었으면 그것을 승인된 것으로 본다."""
+    p = path()
+    if not p:
+        return None
+    pub = config.SEMANTIC_DIR / "published" / p.name
+    if not pub.exists():
+        pub.parent.mkdir(exist_ok=True)
+        shutil.copy2(p, pub)
+    return pub
 
 
 def _yaml() -> YAML:
@@ -64,7 +74,7 @@ def _view(dataset: str, m: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------- 읽기
 
 def state() -> dict[str, Any]:
-    """로컬 정의 파일과, 그래프에 게시된 정의와의 차이."""
+    """고치는 중인 정의와, 승인된 정의와의 차이."""
     p = path()
     if not p:
         return {"configured": False}
@@ -74,29 +84,24 @@ def state() -> dict[str, Any]:
         for m in ds.get("metrics") or []:
             v = _view(ds["name"], m)
             local[v["ref"]] = v
-    try:
-        g = graphcheck.explore() if graphcheck.configured() else None
-    except ApiError:
-        g = None
-    published = {m["ref"]: m for d in (g or {}).get("datasets") or [] for m in d["metrics"]}
-    # 동의어는 견주지 않는다 — 그래프의 /definition 은 응답을 줄이려고 동의어를 싣지 않는다.
-    keys = ("expression", "description", "datatype", "status")
+    g = graphcheck.explore()
+    published = {m["ref"]: m for d in g["datasets"] for m in d["metrics"]}
+    keys = ("expression", "description", "datatype", "status", "synonyms")
     changes = []
-    if g is not None:
-        for ref, m in local.items():
-            old = published.get(ref)
-            if old is None or any(m[k] != old.get(k) for k in keys):
-                changes.append({**m, "change": "new" if old is None else "changed"})
-        changes += [{**{k: old.get(k) for k in ("dataset", "name", "ref", "description", "status")},
-                     "change": "removed"} for ref, old in published.items() if ref not in local]
-        described = {d["name"]: d["description"] for d in g["datasets"]}
-        changes += [{"kind": "dataset", "dataset": ds["name"], "name": ds["name"], "ref": ds["name"],
-                     "description": ds.get("description") or "", "change": "changed"}
-                    for ds in doc.get("datasets") or []
-                    if ds["name"] in described and (ds.get("description") or "") != described[ds["name"]]]
-    return {"configured": True, "file": os.environ.get("DATAMATES_SEMANTIC_DEFINITION"),
+    for ref, m in local.items():
+        old = published.get(ref)
+        if old is None or any(m[k] != old.get(k) for k in keys):
+            changes.append({**m, "change": "new" if old is None else "changed"})
+    changes += [{**{k: old.get(k) for k in ("dataset", "name", "ref", "description", "status")},
+                 "change": "removed"} for ref, old in published.items() if ref not in local]
+    described = {d["name"]: d["description"] for d in g["datasets"]}
+    changes += [{"kind": "dataset", "dataset": ds["name"], "name": ds["name"], "ref": ds["name"],
+                 "description": ds.get("description") or "", "change": "changed"}
+                for ds in doc.get("datasets") or []
+                if ds["name"] in described and (ds.get("description") or "") != described[ds["name"]]]
+    return {"configured": True, "file": p.name,
             "revision": graphcheck._ext(doc).get("revision"),
-            "publishedRevision": (g or {}).get("revision"), "graph": g is not None,
+            "publishedRevision": g.get("revision"), "graph": True,
             "datasets": [ds["name"] for ds in doc.get("datasets") or []],
             "metrics": local, "changes": changes}
 
@@ -163,8 +168,8 @@ def _bump(lines: list[str]) -> None:
 def _check(p: Path) -> list[str]:
     """t2s check --static 의 문제 목록. t2s 가 없으면 저장하지 않는다(검사 없이 쓰지 않는다)."""
     try:
-        out = subprocess.run([graphcheck.T2S_BIN, "check", "--static", str(p)],
-                             capture_output=True, text=True, timeout=120)
+        out = subprocess.run([*T2S_CMD, "check", "--static", str(p)],
+                             env=dbt_env(), capture_output=True, text=True, encoding="utf-8", timeout=60)
         data = json.loads(out.stdout or "{}")
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
         return [f"t2s check 를 실행하지 못했습니다: {type(e).__name__}"]
@@ -190,7 +195,7 @@ def _write(p: Path, lines: list[str], before: str, metric: str | None = None) ->
 def _file() -> Path:
     p = path()
     if not p:
-        raise ApiError("UPSTREAM_UNAVAILABLE", "지표 정의 파일이 연결되지 않았습니다(DATAMATES_SEMANTIC_DIR).",
+        raise ApiError("UPSTREAM_UNAVAILABLE", "지표 정의 파일이 없습니다.",
                        status=503)
     return p
 
@@ -292,11 +297,28 @@ def preview_metric(dataset: str, name: str, body: dict[str, Any]) -> dict[str, A
         return graphcheck.preview(f"{dataset}.{name}", body.get("by") or None, str(copy))
 
 
+def approve() -> dict[str, Any]:
+    """초안을 모두 승인한다 — 초안 지표의 상태를 바꾸고, 고치는 중인 파일을 승인된 정의로 삼는다."""
+    p = _file()
+    pub = published_path()
+    with _LOCK:
+        before = p.read_text(encoding="utf-8")
+        lines = before.splitlines()
+        for ds in YAML(typ="safe").load(before).get("datasets") or []:
+            for _name, start, end in _locate(lines, ds["name"])[3]:
+                for i in range(start, end):
+                    lines[i] = re.sub(r"^(\s+status: )draft\s*$", r"\1approved", lines[i])
+        if lines != before.splitlines():
+            _write(p, lines, before)
+        shutil.copy2(p, pub)
+    return state()
+
+
 def delete_metric(dataset: str, name: str) -> dict[str, Any]:
-    """초안 지표만 지운다. 승인된 지표를 없애는 것은 Git 에서 한다."""
+    """초안 지표만 지운다. 승인된 지표는 지우지 않는다."""
     p = path()
     if not p:
-        raise ApiError("UPSTREAM_UNAVAILABLE", "지표 정의 파일이 연결되지 않았습니다.", status=503)
+        raise ApiError("UPSTREAM_UNAVAILABLE", "지표 정의 파일이 없습니다.", status=503)
     with _LOCK:
         before = p.read_text(encoding="utf-8")
         lines = before.splitlines()
@@ -306,7 +328,7 @@ def delete_metric(dataset: str, name: str) -> dict[str, Any]:
             raise not_found(f"지표 {dataset}.{name}")
         item = _yaml().load(textwrap.dedent("\n".join(lines[hit[0]:hit[1]])))[0]
         if graphcheck._ext(item).get("status", "draft") != "draft":
-            raise ApiError("CONFLICT", "승인된 지표는 화면에서 삭제할 수 없습니다. Git PR 로 삭제해 주세요.", status=409)
+            raise ApiError("CONFLICT", "승인된 지표는 화면에서 삭제할 수 없습니다.", status=409)
         del lines[hit[0]:hit[1]]
         if len(items) == 1 and mline is not None:
             del lines[mline]                            # 빈 «metrics:» 는 null 이 되어 규격 오류다
@@ -315,7 +337,7 @@ def delete_metric(dataset: str, name: str) -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-    # 자가 점검 (t2s·그래프 없이): 고친 지표 덩어리 밖의 줄은 한 글자도 바뀌지 않는다.
+    # 자가 점검 (t2s·창고 없이): 고친 지표 덩어리 밖의 줄은 한 글자도 바뀌지 않는다.
     import tempfile
     from unittest.mock import patch
 
@@ -355,10 +377,11 @@ if __name__ == "__main__":
           - name: r
         """)
     with tempfile.TemporaryDirectory() as tmp:
-        f = Path(tmp) / "d.yaml"
+        f = Path(tmp) / "d.ossie.yaml"
         f.write_text(src, encoding="utf-8")
-        env = {"DATAMATES_SEMANTIC_DIR": tmp, "DATAMATES_SEMANTIC_DEFINITION": "d.yaml"}
-        with patch.dict(os.environ, env), patch(f"{__name__}._check", return_value=[]), \
+        with patch.object(config, "SEMANTIC_DIR", Path(tmp)):
+            published_path()                                                   # 처음 넣은 정의가 승인본이 된다
+        with patch.object(config, "SEMANTIC_DIR", Path(tmp)), patch(f"{__name__}._check", return_value=[]), \
                 patch(f"{__name__}.state", return_value={}), \
                 patch.object(graphcheck, "configured", return_value=True), \
                 patch.object(graphcheck, "explore", return_value={"revision": 4}), \
@@ -427,6 +450,11 @@ if __name__ == "__main__":
                     raise AssertionError("식 없이 계산했다")
                 except ApiError:
                     pass
+            assert published_path().read_text(encoding="utf-8") != f.read_text(encoding="utf-8")
+            approve()                                                          # 초안 → 승인, 승인본에 복사
+            got = YAML(typ="safe").load(f.read_text(encoding="utf-8"))
+            assert got["datasets"][0]["metrics"][0]["nonportable_extensions"][0]["data"]["status"] == "approved"
+            assert published_path().read_text(encoding="utf-8") == f.read_text(encoding="utf-8")
             with patch(f"{__name__}._check", return_value=["문제"]):
                 keep = f.read_text(encoding="utf-8")
                 try:
