@@ -1,0 +1,26 @@
+# 창고는 이 컴퓨터의 DuckLake 다. 위치는 앱이 환경변수로 준다(datamates/app/config.py 의 dbt_env).
+seoul_apt:
+  target: "{{ env_var('DBT_TARGET', 'local') }}"
+  outputs:
+    local:
+      type: duckdb
+      path: ":memory:"
+      database: lake
+      schema: silver
+      # 하나씩 만든다. 둘 이상이 함께 커밋하면 SQLite 목록이 «database is locked» 로 거절한다.
+      threads: 1
+      extensions: [ducklake, sqlite]
+      config_options:
+        extension_directory: "{{ env_var('DATAMATES_DUCKDB_EXT') }}"
+      settings:
+        TimeZone: "{{ env_var('DATAMATES_TIMEZONE', 'Asia/Seoul') }}"
+      attach:
+        - path: "ducklake:sqlite:{{ env_var('DATAMATES_LAKE_CATALOG') }}"
+          alias: lake
+          is_ducklake: true
+          options:
+            data_path: "{{ env_var('DATAMATES_LAKE_FILES') }}"
+            override_data_path: true      # 앱 폴더를 옮겨도 지금 위치의 파일을 읽는다
+            # 화면이 읽는 동안에도 커밋할 수 있게 한다(datamates/app/warehouse.py 와 같은 값).
+            meta_journal_mode: WAL
+            meta_busy_timeout: 30000

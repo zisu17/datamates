@@ -1,0 +1,92 @@
+# Gold. 설명과 표시 이름(meta.label)은 화면에 그대로 실린다.
+version: 2
+models:
+  - name: dim_region
+    description: 서울 25개 자치구의 코드와 이름.
+    columns:
+      - {name: sigungu_code, description: 법정동코드 앞 5자리, meta: {label: 자치구 코드}, data_tests: [unique, not_null]}
+      - {name: sigungu_name, description: 자치구 이름, meta: {label: 자치구}, data_tests: [unique, not_null]}
+  - name: fct_gap_complex
+    description: 단지·면적대별 매매가와 전세가 비교. 기간(6·12·24개월)마다 단지·면적대 하나가 1행이고, 매매와 전세가 각각 3건 이상인 것만 있다.
+    columns:
+      - {name: gap_key, description: 기간·단지·면적대를 구분하는 키, meta: {label: 비교 키}, data_tests: [unique, not_null]}
+      - {name: window_months, description: 되돌아본 개월 수(6·12·24), meta: {label: 기간}}
+      - {name: sigungu_code, description: 자치구 코드, meta: {label: 자치구 코드}, data_tests: [not_null]}
+      - {name: legal_dong, description: 법정동, meta: {label: 법정동}}
+      - {name: apt_name, description: 단지명(매매 자료 그대로), meta: {label: 단지명}}
+      - {name: area_band, description: 전용면적 구간(㎡), meta: {label: 면적대}}
+      - {name: build_year, description: 건축연도, meta: {label: 건축연도}}
+      - {name: trade_median_manwon, description: 매매가 중위(만원), meta: {label: 매매가 중위}}
+      - {name: jeonse_median_manwon, description: 전세 보증금 중위(만원), meta: {label: 전세가 중위}}
+      - {name: jeonse_ratio, description: 전세가율(%). 면적대가 같아도 같은 집이 아닐 수 있어 단지 하나의 값은 참고로만 본다, meta: {label: 전세가율}}
+      - {name: gap_manwon, description: 매매가 중위에서 전세가 중위를 뺀 값(만원), meta: {label: 매매·전세 차이}}
+      - {name: trade_count, description: 비교에 쓴 매매 수, meta: {label: 매매 수}}
+      - {name: jeonse_count, description: 비교에 쓴 전세 수, meta: {label: 전세 수}}
+  - name: fct_apt_trade
+    description: 아파트 매매 거래 1건이 1행이다. 해제된 거래도 남아 있어, 거래량과 가격을 낼 때는 is_cancelled 가 아닌 것만 쓴다.
+    columns:
+      - {name: trade_key, description: 거래를 구분하는 키, meta: {label: 거래 키}, data_tests: [unique, not_null]}
+      - {name: sigungu_name, description: 자치구, meta: {label: 자치구}, data_tests: [not_null]}
+      - {name: legal_dong, description: 법정동, meta: {label: 법정동}}
+      - {name: apt_name, description: 단지명(원천 그대로), meta: {label: 단지명}}
+      - {name: apt_key, description: 표기를 맞춘 단지명. 매매와 전월세를 잇는 데 쓴다, meta: {label: 단지 키}}
+      - {name: build_year, description: 건축연도, meta: {label: 건축연도}}
+      - {name: deal_date, description: 계약일, meta: {label: 계약일}, data_tests: [not_null]}
+      - {name: deal_month, description: 계약월(1일), meta: {label: 계약월}}
+      - {name: is_provisional, description: 신고 기한이 남아 더 늘 수 있는 달인지(이번 달과 지난달), meta: {label: 잠정}}
+      - {name: exclusive_area_m2, description: 전용면적(㎡), meta: {label: 전용면적}}
+      - {name: area_band, description: 전용면적 구간(㎡), meta: {label: 면적대}}
+      - {name: deal_amount_manwon, description: 거래금액(만원), meta: {label: 거래금액}}
+      - {name: price_per_pyeong, description: 전용면적 1평(3.3058㎡)당 거래금액(만원), meta: {label: 평당가}}
+      - {name: floor_no, description: 층, meta: {label: 층}}
+      - {name: deal_type, description: 중개거래 또는 직거래, meta: {label: 거래 유형}}
+      - {name: is_cancelled, description: 계약이 해제됐는지, meta: {label: 해제}}
+      - {name: cancel_date, description: 해제일, meta: {label: 해제일}}
+  - name: fct_apt_rent
+    description: 아파트 전월세 계약 1건이 1행이다. 월세가 0이면 전세로 본다.
+    columns:
+      - {name: rent_key, description: 계약을 구분하는 키, meta: {label: 계약 키}, data_tests: [unique, not_null]}
+      - {name: sigungu_name, description: 자치구, meta: {label: 자치구}, data_tests: [not_null]}
+      - {name: legal_dong, description: 법정동, meta: {label: 법정동}}
+      - {name: apt_name, description: 단지명(원천 그대로), meta: {label: 단지명}}
+      - {name: apt_key, description: 표기를 맞춘 단지명. 매매와 전월세를 잇는 데 쓴다, meta: {label: 단지 키}}
+      - {name: build_year, description: 건축연도, meta: {label: 건축연도}}
+      - {name: deal_date, description: 계약일, meta: {label: 계약일}, data_tests: [not_null]}
+      - {name: deal_month, description: 계약월(1일), meta: {label: 계약월}}
+      - {name: is_provisional, description: 신고 기한이 남아 더 늘 수 있는 달인지(이번 달과 지난달), meta: {label: 잠정}}
+      - {name: exclusive_area_m2, description: 전용면적(㎡), meta: {label: 전용면적}}
+      - {name: area_band, description: 전용면적 구간(㎡), meta: {label: 면적대}}
+      - {name: deposit_manwon, description: 보증금(만원), meta: {label: 보증금}}
+      - {name: monthly_rent_manwon, description: 월세(만원). 전세는 0, meta: {label: 월세}}
+      - {name: rent_type, description: 전세 또는 월세, meta: {label: 임대 유형}, data_tests: [{accepted_values: {values: [전세, 월세]}}]}
+      - {name: deposit_equiv_manwon, description: 월세를 전세로 환산한 보증금(만원). 전월세전환율 5.5%, meta: {label: 환산 보증금}}
+      - {name: contract_type, description: 신규 또는 갱신, meta: {label: 계약 구분}}
+  - name: mart_market_monthly
+    description: 월별 거래량과 중위 가격. 자치구마다 한 행, 서울 전체가 한 행이다. 이번 달과 지난달은 신고가 덜 들어와 값이 더 바뀐다.
+    columns:
+      - {name: sigungu_name, description: 자치구 또는 «서울 전체», meta: {label: 자치구}, data_tests: [not_null]}
+      - {name: deal_month, description: 계약월(1일), meta: {label: 계약월}, data_tests: [not_null]}
+      - {name: is_provisional, description: 값이 더 바뀔 수 있는 달인지, meta: {label: 잠정}}
+      - {name: trade_count, description: 매매 거래 수(해제 제외), meta: {label: 매매 거래량}}
+      - {name: cancelled_count, description: 해제된 매매 거래 수, meta: {label: 해제 건수}}
+      - {name: cancel_rate, description: 신고된 매매 중 해제된 비율(%), meta: {label: 해제율}}
+      - {name: trade_median_manwon, description: 매매가 중위(만원), meta: {label: 매매가 중위}}
+      - {name: price_per_pyeong_median, description: 평당가 중위(만원), meta: {label: 평당가 중위}}
+      - {name: rent_count, description: 전월세 계약 수, meta: {label: 전월세 거래량}}
+      - {name: jeonse_count, description: 전세 계약 수, meta: {label: 전세 거래량}}
+      - {name: jeonse_share, description: 전월세 계약 중 전세 비율(%), meta: {label: 전세 비중}}
+      - {name: jeonse_median_manwon, description: 전세 보증금 중위(만원), meta: {label: 전세가 중위}}
+  - name: mart_gap_by_region
+    description: 자치구·면적대별 전세가율. 같은 단지·면적대의 전세 중위를 매매 중위로 나눈 값들의 중위다. 매매와 전세가 각각 3건 이상인 단지만 쓴다.
+    columns:
+      - {name: window_months, description: 되돌아본 개월 수(6·12·24), meta: {label: 기간}, data_tests: [not_null]}
+      - {name: sigungu_name, description: 자치구 또는 «서울 전체», meta: {label: 자치구}, data_tests: [not_null]}
+      - {name: area_band, description: 전용면적 구간(㎡) 또는 «전체», meta: {label: 면적대}, data_tests: [not_null]}
+      - {name: area_band_sort, description: 면적대를 크기 순으로 놓는 값, meta: {label: 면적대 순서}}
+      - {name: jeonse_ratio, description: 전세가율(%), meta: {label: 전세가율}}
+      - {name: gap_manwon, description: 매매가 중위에서 전세가 중위를 뺀 값의 중위(만원), meta: {label: 매매·전세 차이}}
+      - {name: trade_median_manwon, description: 단지 매매가 중위의 중위(만원), meta: {label: 매매가 중위}}
+      - {name: jeonse_median_manwon, description: 단지 전세가 중위의 중위(만원), meta: {label: 전세가 중위}}
+      - {name: complex_count, description: 비교한 단지·면적대 수, meta: {label: 비교 단지 수}}
+      - {name: trade_count, description: 비교에 쓴 매매 수, meta: {label: 매매 수}}
+      - {name: jeonse_count, description: 비교에 쓴 전세 수, meta: {label: 전세 수}}
