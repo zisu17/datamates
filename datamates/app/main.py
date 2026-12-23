@@ -14,10 +14,11 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import dbtproj, errors, manifest, state, store
-from .config import AIRFLOW_BASE_URL, DBT_DIR, PROJECT_DIR
+from . import config, dbtproj, errors, manifest, state, store
+from .config import AIRFLOW_BASE_URL, PROJECT_DIR
 from .analytics import proxy as superset_proxy
 from .routers import (analytics, bootstrap, catalog, credentials, history, home,
                       ingest,
@@ -45,16 +46,16 @@ errors.install(app)
 
 @app.middleware("http")
 async def context_headers(request: Request, call_next):
-    """설계서 2.2 공통 헤더.
+    """요청이 볼 데이터셋(카탈로그)을 정한다. 이 아래의 모든 코드는 그 카탈로그만 본다(config.tenant).
 
-    조직·프로젝트는 아직 단일이라 데이터 범위를 좁히는 데 쓰이지 않는다.
-    그래도 지금부터 받아 두고 응답에 X-Request-Id 를 돌려준다 — 나중에
-    멀티 테넌트로 갈 때 화면을 고치지 않아도 되게 하기 위해서다.
+    고르지 않은 요청은 기본 데이터셋이다. 모르는 이름은 기본으로 넘기지 않고 거절한다 —
+    오타 하나로 다른 데이터셋에 저장되면 안 된다.
     """
-    request.state.org = request.headers.get("X-Org-Id")
-    request.state.project = request.headers.get("X-Project-Id")
-    request.state.env = request.headers.get("X-Env")
-    response = await call_next(request)
+    cat = request.headers.get("X-Catalog") or next(iter(config.tenants()))
+    if cat not in config.tenants():
+        return JSONResponse({"code": "CATALOG_NOT_FOUND", "message": f"데이터셋 {cat} 이(가) 없습니다."}, status_code=404)
+    with config.use(cat):
+        response = await call_next(request)
     rid = request.headers.get("X-Request-Id")
     if rid:
         response.headers["X-Request-Id"] = rid
@@ -63,12 +64,25 @@ async def context_headers(request: Request, call_next):
 
 @app.on_event("startup")
 def _startup() -> None:
-    store.init()
-    _seed_marts()
-    _backfill_rule_results()
-    _ensure_iceberg_pool()
-    _regenerate_dags()
-    _sync_analytics_datasets()
+    _ensure_write_pool()                 # 창고가 하나라 풀도 하나다
+    for cat in config.tenants():
+        with config.use(cat):
+            store.init()
+            _ensure_manifest()
+            _seed_marts()
+            _backfill_rule_results()
+            _regenerate_dags()
+            _sync_analytics_datasets()
+
+
+def _ensure_manifest() -> None:
+    """처음 붙인 데이터셋은 manifest 가 없다. 폴더만 더하면 화면이 뜨도록 한 번 읽어 둔다."""
+    if config.MANIFEST_PATH.exists():
+        return
+    try:
+        dbtproj.reparse()
+    except Exception as e:                       # noqa: BLE001
+        print(f"[datamates] {config.CATALOG}: dbt 프로젝트를 읽지 못했습니다 (기동은 계속): {str(e)[:300]}")
 
 
 def _backfill_rule_results() -> None:
@@ -163,13 +177,15 @@ def _regenerate_dags() -> None:
                                          at=j.get("created_at"))
         # 수집이 등록한 원천 목록도 같은 이유로 다시 맞춘다. reparse 는 하지 않는다 —
         # 기동을 5초 늦추고, 어차피 첫 저장이나 첫 조회에서 갱신된다.
-        dbtproj.write_sources(ingest.source_tables(jobs))
+        # 커넥터가 없으면 그대로 둔다 — 데이터셋 폴더에 함께 온 원천 목록을 지우면 모델이 읽을 곳을 잃는다.
+        if jobs:
+            dbtproj.write_sources(ingest.source_tables(jobs))
     except Exception as e:                       # noqa: BLE001
         print(f"[datamates] DAG 재생성 실패 (기동은 계속): {e}")
 
 
-def _ensure_iceberg_pool() -> None:
-    """Iceberg 커밋을 한 줄에 세우는 Airflow 풀을 만들어 둔다.
+def _ensure_write_pool() -> None:
+    """웨어하우스 쓰기(수집·모델 빌드)를 한곳에서 조이는 Airflow 풀을 만들어 둔다.
 
     없으면 이 풀을 지정한 태스크(수집·모델 빌드)가 큐에 들어가지도 못한다.
     Airflow 가 아직 안 떠 있을 수 있으므로 실패해도 서버 기동은 막지 않는다 —
@@ -178,12 +194,11 @@ def _ensure_iceberg_pool() -> None:
     from . import airflow_client as af
     from .daggen import MAX_ACTIVE_TASKS, POOL
     try:
-        # 카탈로그가 SQLite 였을 때는 슬롯이 1이어야 했다(동시 커밋이 깨졌다).
-        # Postgres 로 옮긴 뒤로는 카탈로그가 아니라 메모리가 상한이라, DAG 안 동시
-        # 실행 수와 같은 값을 쓴다 — 두 곳이 따로 놀면 어느 쪽이 실제로 막는지 알기 어렵다.
+        # DAG 안 동시 실행 수와 같은 값을 쓴다 — 두 곳이 따로 놀면 어느 쪽이 실제로
+        # 막는지 알기 어렵다.
         af.ensure_pool(POOL, MAX_ACTIVE_TASKS,
-                       f"웨어하우스 동시 커밋 상한 — 슬롯 {MAX_ACTIVE_TASKS} "
-                       f"(DuckLake 낙관적 동시성. daggen.MAX_ACTIVE_TASKS 참고)")
+                       f"웨어하우스 동시 쓰기 상한 — 슬롯 {MAX_ACTIVE_TASKS} "
+                       f"(daggen.MAX_ACTIVE_TASKS 참고)")
     except Exception as e:                       # noqa: BLE001
         print(f"[datamates] Airflow 풀 {POOL} 준비 실패 (기동은 계속): {e}")
 
@@ -193,7 +208,8 @@ def _ensure_iceberg_pool() -> None:
 @app.get(f"{API_PREFIX}/health", tags=["meta"])
 def health() -> dict[str, Any]:
     """스택이 통하는지 한 번에 본다 — manifest 가 읽히는지, Airflow 가 응답하는지."""
-    out: dict[str, Any] = {"project_dir": str(PROJECT_DIR), "dbt_dir": str(DBT_DIR),
+    out: dict[str, Any] = {"project_dir": str(PROJECT_DIR), "dbt_dir": str(config.DBT_DIR),
+                           "catalog": config.CATALOG, "catalogs": list(config.tenants()),
                            "airflow": AIRFLOW_BASE_URL}
     try:
         out["manifest"] = manifest.meta()

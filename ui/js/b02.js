@@ -21,7 +21,7 @@ function tabOverview(d) {
   const tests = TESTS.filter(x => x.target === d.id);
   const w = el(`<div style="display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:14px;align-items:start"></div>`);
   w.appendChild(el(`<div class="col g14">
-    <section class="card"><div class="card-h"><span class="card-t">이 데이터는 이렇게 쓰입니다</span></div>
+    <section class="card"><div class="card-h"><span class="card-t">데이터 활용 현황</span></div>
       <div class="card-b col g10">
         <p style="margin:0;line-height:1.65">${esc(d.desc)}</p>
         <div class="row g6" style="flex-wrap:wrap">${(d.tags || []).map(x => `<span class="tag">${esc(x)}</span>`).join('')}</div>
@@ -54,8 +54,7 @@ function tabOverview(d) {
 function kvRow(k, v) { return `<div class="kv-r"><span class="kv-k">${esc(k)}</span><span class="kv-v">${v}</span></div>`; }
 
 function tabColumns(d) {
-  const c = el(`<section class="card"><div class="card-h"><span class="card-t">컬럼 ${d.cols.length}개</span>
-    <span class="t12 fnt sp">쉬운 이름을 앞에 두고, 실제 컬럼명은 옆에 함께 표기합니다.</span></div>
+  const c = el(`<section class="card"><div class="card-h"><span class="card-t">컬럼 ${d.cols.length}개</span></div>
     <div class="card-b tight"><div class="tbl" style="--cols:minmax(0,1.2fr) minmax(0,1.2fr) 120px 80px minmax(0,1fr)"></div></div></section>`);
   const t = $('.tbl', c);
   t.appendChild(el(`<div class="th"><span>컬럼 이름</span><span>실제 컬럼명</span><span>형식</span><span>필수</span><span>설명 · 검증</span></div>`));
@@ -92,7 +91,7 @@ function tabFlow(d) {
   })(d.id, 0);
   const dn = downOf(d.id);
   const w = el(`<div class="col g14"></div>`);
-  w.appendChild(el(`<div class="note info">${ic('info')}<span>이 데이터가 <b>어떤 원천에서 어떤 단계를 거쳐</b> 만들어지는지 보여줍니다.
+  w.appendChild(el(`<div class="note info">${ic('info')}<span>이 데이터가 <b>어떤 원천에서 어떤 단계를 거쳐</b> 생성되는지 표시합니다.
     ${S.showTech ? '기술 정보를 켜면 실제 테이블명과 데이터 모델 SQL을 함께 볼 수 있습니다.' : '기술 정보를 켜면 실제 테이블명과 SQL도 볼 수 있습니다.'}</span></div>`));
 
   const flow = el(`<section class="card"><div class="card-h"><span class="card-t">데이터 생성 흐름</span>
@@ -107,12 +106,12 @@ function tabFlow(d) {
       ${layerTag(n.layer)}
       <span class="b6 ${cur ? '' : ''}">${esc(n.name)}</span>
       ${S.showTech ? `<span class="sub">${esc(n.phys)}</span>` : ''}
-      ${cur ? '<span class="bdg pri sp">지금 보는 데이터</span>' : `<span class="t11 fnt sp">${esc(n.updated)}</span>`}
+      ${cur ? '<span class="bdg pri sp">현재 데이터</span>' : `<span class="t11 fnt sp">${esc(n.updated)}</span>`}
     </div>`));
     if (i < chain.length - 1) fb.appendChild(el(`<div style="padding-left:18px;color:var(--faint)">${ic14('chevd')}</div>`));
   });
   if (dn.length) {
-    fb.appendChild(el(`<div class="t11 fnt" style="padding-top:6px">이 데이터를 사용하는 다음 단계</div>`));
+    fb.appendChild(el(`<div class="t11 fnt" style="padding-top:6px">하위 데이터</div>`));
     dn.forEach(n => {
       const b = el(`<button class="row g8" style="padding:8px 11px;border:1px dashed var(--line);border-radius:8px;background:none;cursor:pointer;text-align:left">
         ${layerTag(n.layer)}<span class="b6">${esc(n.name)}</span>${S.showTech ? `<span class="sub">${esc(n.phys)}</span>` : ''}${ic14('chev', 'fnt sp')}</button>`);

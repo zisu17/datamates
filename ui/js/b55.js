@@ -168,3 +168,6 @@ render = (function (base) {
     return base.apply(this, arguments);
   };
 })(render);
+
+/* 맵과 그래프의 조작은 네 화면이 같다(b24 wireCanvas). 화면마다 도움말을 통째로 다시 쓰므로 가장 마지막에 붙인다. */
+['modeling', 'pipeline', 'metadata'].forEach(k => HELP[k].items.push('맵과 그래프는 드래그로 이동하고 휠로 확대·축소합니다.'));

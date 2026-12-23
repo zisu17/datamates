@@ -12,6 +12,7 @@ from typing import Any
 from fastapi import APIRouter
 from starlette.concurrency import run_in_threadpool
 
+from .. import graphcheck
 from . import catalog as catalog_router
 from . import history as h
 from . import storage as storage_router
@@ -46,7 +47,7 @@ def _spans() -> dict[str, Any]:
           max({ts_inv}) filter (where {ts_inv} >= {short}) last_s,
           min({ts_inv}) filter (where {ts_inv} >= {long_}) first_l,
           max({ts_inv}) filter (where {ts_inv} >= {long_}) last_l
-        from {h.EL}.dbt_invocations
+        from {h.el()}.dbt_invocations
         where {ts_inv} >= {long_}""")
 
     def agg(suffix: str, window: str) -> str:
@@ -65,7 +66,7 @@ def _spans() -> dict[str, Any]:
 
     node_row = h._one(f"""
         select {agg('s', short)}, {agg('l', long_)}
-        from {h.EL}.dbt_run_results
+        from {h.el()}.dbt_run_results
         where {ts_res} >= {long_}""")
 
     def build(sfx: str, days: int) -> dict[str, Any]:
@@ -111,7 +112,7 @@ def _slowest() -> dict[str, Any]:
           round(sum({sec}) filter (where {ts} >= {long_}), 1) total_l,
           round(avg({sec}) filter (where {ts} >= {long_}), 2) avg_l,
           round(max({sec}) filter (where {ts} >= {long_}), 2) max_l
-        from {h.EL}.dbt_run_results
+        from {h.el()}.dbt_run_results
         where {ts} >= {long_}
           and resource_type in ('model','seed','snapshot')
         group by 1""")
@@ -136,14 +137,14 @@ def _slowest() -> dict[str, Any]:
 
 
 def _storage_safe() -> dict[str, Any]:
-    """저장소만 따로 삼킨다 — MinIO 를 직접 훑는 유일한 호출이라 저장소가 내려가
-    있으면 여기만 실패한다. 그 하나 때문에 홈 전체가 «불러오지 못했습니다» 가
+    """저장소만 따로 삼킨다 — 테이블마다 크기를 묻는 가장 무거운 호출이라 여기만
+    실패할 수 있다. 그 하나 때문에 홈 전체가 «불러오지 못했습니다» 가
     되면 나머지 값까지 표시할 수 없기 때문이다.
 
     다른 라우터의 핸들러를 **평범한 함수로 부를 때는 기본값을 반드시 넘긴다.**
     시그니처가 `refresh: bool = Query(False)` 라 인자를 생략하면 파이썬은 기본값으로
     `Query(False)` **객체**를 넣는다. 그 객체는 truthy 라 `if not refresh` 가 늘
-    거짓이 되고, 300초짜리 캐시를 매번 무시한 채 MinIO를 다시 훑는다.
+    거짓이 되고, 300초짜리 캐시를 매번 무시한 채 테이블 크기를 다시 묻는다.
     아래 catalog_volume · daily · runs도 같은 이유로 값을 명시한다.
     """
     try:
@@ -152,16 +153,25 @@ def _storage_safe() -> dict[str, Any]:
         return {"error": str(e)[:200]}
 
 
+def _semantic_safe() -> dict[str, Any]:
+    """정의·창고 어긋남. 그래프 서버가 없거나 내려가 있어도 홈은 떠야 한다(저장소와 같은 이유)."""
+    try:
+        return graphcheck.drift()
+    except Exception as e:      # noqa: BLE001
+        return {"configured": True, "missing": [], "error": str(e)[:200]}
+
+
 @router.get("/summary")
 async def home_summary() -> dict[str, Any]:
     """홈이 필요한 것 전부. 프런트의 HOME.data 모양 그대로 돌려준다."""
-    spans, slow, vol, daily, runs, st = await asyncio.gather(
+    spans, slow, vol, daily, runs, st, sem = await asyncio.gather(
         run_in_threadpool(_spans),
         run_in_threadpool(_slowest),
         run_in_threadpool(catalog_router.catalog_volume, False),
         run_in_threadpool(h.daily, DAILY_DAYS),
         run_in_threadpool(h.runs, SHORT_DAYS, RUNS_LIMIT, None),
         run_in_threadpool(_storage_safe),
+        run_in_threadpool(_semantic_safe),
     )
     return {
         "vol": vol,
@@ -173,6 +183,7 @@ async def home_summary() -> dict[str, Any]:
         "runs": runs["items"],
         "storage": st.get("ok"),
         "storageError": st.get("error"),
+        "semantic": sem,
     }
 
 

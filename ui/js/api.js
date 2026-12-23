@@ -12,7 +12,7 @@
 
   async function api(path, opts) {
     const res = await fetch(BASE + path, Object.assign({
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(CATALOG && { 'X-Catalog': CATALOG }) },
     }, opts || {}));
     const text = await res.text();
     let body = null;
@@ -53,7 +53,6 @@
       /* DATA MART 지정 — 별도 객체가 아니라 이 모델에 붙은 상태다.
          카탈로그 구분(grpOf)·분석 노출·입력 사용 가능 여부가 전부 여기서 갈린다. */
       isMart: !!it.isMart,
-      semanticDefined: !!it.semanticDefined,
       team: '', freq: '', rows: '—',
       updated: it.run ? '최근 실행됨' : '—',
       quality: it.quality, certified: false, usable: true, fav: false,
@@ -73,7 +72,7 @@
       id: p.id, name: p.name, desc: p.description || '',
       targets: (p.flow && p.flow.order) || p.targets || [],
       freq: p.freq, status: p.status || 'wait',
-      last: lr && lr.endedAt ? shortTime(lr.endedAt) : '아직 실행 전',
+      last: lr && lr.endedAt ? shortTime(lr.endedAt) : '실행 전',
       dur: '—', next: p.cron ? '예약됨' : '—',
       steps: [],
       env: p.env, retry: p.retry, task_mode: p.taskMode,
@@ -120,7 +119,21 @@
     PF.data = null;                           // 파이프라인 흐름 DAG 캐시
     LIN.data = null;                          // 데이터 계보 캐시
 
-    const b = await api('/bootstrap');
+    const b = await api('/bootstrap').catch(e => {
+      if (e.code !== 'CATALOG_NOT_FOUND') throw e;      // 없어진 데이터셋을 기억하고 있었다 — 기본으로 다시 연다
+      localStorage.setItem('datamates.catalog', '');
+      location.replace(location.pathname + location.hash);
+      return new Promise(() => {});
+    });
+    TENANTS = b.tenants || [];
+    if (!CATALOG && TENANTS.length > 1) {
+      /* 데이터셋을 처음 나눠 여는 날 — 그전의 폴더 설정은 기본 데이터셋의 것이다 */
+      const old = localStorage.getItem(TREE_KEY), key = TREE_KEY + ':' + b.catalog;
+      if (old && !localStorage.getItem(key)) localStorage.setItem(key, old);
+      openCatalog(b.catalog, location.hash);
+      return new Promise(() => {});
+    }
+    CATALOG = CATALOG || b.catalog || '';
 
     D.splice(0, D.length, ...b.items.map(toEntry));
     PIPES.splice(0, PIPES.length, ...b.pipelines.map(toPipe));
@@ -146,7 +159,7 @@
 
     S.nodes = []; S.edges = []; S.laidOut = false; S.fitOnce = false;
     S.__erdSeeded = false;      // 새로 받아온 목록으로 한 번 배치한다
-    if (!byId(S.sel)) S.sel = (D.find(d => d.kind === 'model') || D[0] || {}).id || null;
+    if (!byId(S.sel)) S.sel = null;      // 처음에는 아무것도 고르지 않는다 — 맵 전체가 먼저 보인다
     if (!PIPES.some(p => p.id === S.pipe)) S.pipe = (PIPES[0] || {}).id || null;
     S.pipeNodeK = null;
 
@@ -160,6 +173,7 @@
       b.envs.forEach(e => { ENVS[e.env] = { label: e.label, c: COLOR[e.env] || 'var(--accents-indigo)' }; });
       if (!ENVS[S.env]) S.env = b.defaultEnv || b.envs[0].env;
     }
+    S.rawSchema = b.rawSchema || 'raw';     // 수집이 적재하는 스키마(환경마다 다르다)
 
 
     restoreFolders();
@@ -213,7 +227,7 @@
   function restoreFolders() {
     let raw = null;
     try {
-      raw = JSON.parse(localStorage.getItem('datamates.catalog.tree.v1') || 'null');
+      raw = JSON.parse(localStorage.getItem(TREE_KEY) || 'null');
     } catch (e) { /* 개인 설정이 깨져도 카탈로그는 떠야 한다 */ }
 
     if (!raw || !Array.isArray(raw.folders)) {
@@ -258,8 +272,8 @@
     };
 
     if (!NAME_RE.test(dbtId)) {
-      rollback(`저장 위치의 테이블명 ${dbtId} 은(는) 쓸 수 없습니다. ` +
-               '영소문자로 시작하고 영소문자·숫자·밑줄만 쓸 수 있습니다.');
+      rollback(`저장 위치의 테이블명 ${dbtId} 은(는) 사용할 수 없습니다. ` +
+               '영소문자로 시작하고 영소문자·숫자·밑줄만 사용할 수 있습니다.');
       return d;
     }
     if (byId(dbtId)) {
@@ -302,6 +316,21 @@
             method: 'POST', body: JSON.stringify({ sql: box.value }),
           });
           if (!v.ok) { toast(v.message, 'err'); return; }
+          /* 시맨틱 정의가 읽는 컬럼을 없애는 수정이면 저장 전에 알린다(/semantic/graph/impact).
+             그래프 서버가 없거나 응답이 없으면 묻지 않고 저장한다 — 확인 도구가 저장을 막으면 안 된다. */
+          const im = await api('/semantic/graph/impact', {
+            method: 'POST', body: JSON.stringify({ modelId: d.id, sql: box.value }),
+          }).catch(() => null);
+          if (im && im.removed && im.removed.length) {
+            const ms = [...new Set(im.removed.flatMap(r => (r.metrics || []).map(x =>
+              `${x.metric}${x.status === 'approved' ? ' (승인)' : ''}`)))];
+            const ok = await confirmModal({
+              title: '지표 정의에서 사용 중인 컬럼이 삭제됩니다', tone: 'warn', ok: '그래도 저장', danger: true,
+              body: `이 수정으로 <b>${im.removed.map(r => esc(r.column)).join(', ')}</b> 컬럼이 삭제됩니다.<br>
+                이 컬럼을 사용하는 지표 ${ms.length}개: ${esc(ms.join(', ')) || '없음'}.<br>
+                빌드 후 지표 정의와 테이블이 불일치하며, 정의 수정 전까지 게시할 수 없습니다.` });
+            if (!ok) return;
+          }
           await api('/models/' + enc(d.id), {
             method: 'PATCH', body: JSON.stringify({ sql: box.value }),
           });
@@ -325,7 +354,6 @@
     return true;
   }
 
-  /* 설명 저장 */
     /* 삭제 — hard 일 때만 서버에서 지운다. 캔버스에서 빼는 것은 화면 조작이다. */
   const _removeNode = removeNode;
   removeNode = function (id, hard) {
@@ -520,7 +548,7 @@
         });
         toast(`${byId(fromId).name} 부터 다시 실행합니다. (${r.cleared.length}개)`);
       } else {
-        toast('파이프라인을 실행합니다. 첫 실행은 조금 걸릴 수 있습니다.');
+        toast('파이프라인을 실행합니다. 첫 실행은 시간이 더 소요될 수 있습니다.');
         const r = await api('/pipelines/' + enc(pp.id) + '/runs', {
           method: 'POST', body: JSON.stringify({ triggered_by: '' }),
         });
@@ -553,9 +581,9 @@
       const runId = rn.runId || pp.__runId;
       if (!runId) {
         box.textContent = rn.st === 'wait' || !rn.st
-          ? '아직 실행하지 않았습니다.'
-          : '실행 기록은 있는데 어느 실행인지 알 수 없어 로그를 불러오지 못했습니다. '
-            + '화면을 새로 고쳐 주세요.';
+          ? '실행하지 않았습니다.'
+          : '실행 ID 가 없어 로그를 불러올 수 없습니다. '
+            + '화면을 새로고침해 주세요.';
         setCap('');
         return w;
       }
@@ -597,7 +625,7 @@
         const t = tp.value;
         if (!CREATABLE.includes(t)) {
           hint.textContent = t === 'fresh'
-            ? '최신성은 원천(source) 설정으로 관리합니다. 화면에서 만들 수 없습니다.'
+            ? '최신성은 원천(source) 설정으로 관리합니다. 화면에서 생성할 수 없습니다.'
             : '사용자 정의 SQL 은 tests/ 폴더의 SQL 파일로 관리합니다.';
           hint.style.color = 'var(--warn)';
         } else if (NEEDS_ARGS[t]) {
@@ -649,7 +677,7 @@
       if (del) del.onclick = async () => {
         if (!await confirmModal({
               title: '품질 규칙 삭제', tone: 'warn', danger: true, ok: '삭제',
-              body: '이 규칙을 삭제합니다.<br>데이터 모델의 품질 규칙 탭에서도 사라집니다.' })) return;
+              body: '이 규칙을 삭제합니다.<br>데이터 모델의 품질 규칙 탭에서도 제거됩니다.' })) return;
         del.disabled = true;
         try {
           await api('/quality/rules/' + enc(ruleId), { method: 'DELETE' });
@@ -738,7 +766,6 @@
         S.nodes.push({ id: d.id, x: 40 + c * 320, y: 40 + (col[c]++) * 150, ref: d });
       });
     rebuildEdges();
-    if (!S.sel && S.nodes.length) S.sel = S.nodes[S.nodes.length - 1].id;
   }
 
   /* ── 4·5. 상자에 보여줄 컬럼 ──
@@ -764,7 +791,7 @@
         <span class="pcfg-fl">예약 실행</span>
         <span class="row g6"><span class="tgl ${on ? 'on' : ''}" data-pause><i></i></span>
           <span>${on ? '켜짐' : '꺼짐'}</span></span>
-        <span class="pcfg-fh">끄면 정해진 시각에 자동으로 돌지 않습니다. 수동 실행은 그대로입니다.</span></label>`);
+        <span class="pcfg-fh">예약 실행이 중지됩니다. 수동 실행은 가능합니다.</span></label>`);
       row.onclick = async (ev) => {
         ev.preventDefault();
         try {
@@ -798,8 +825,7 @@
         <span class="pcfg-fl">원천 CSV</span>
         <span class="row g6"><input type="checkbox" class="chk" ${on ? 'checked' : ''}>
           <span>함께 적재</span></span>
-        <span class="pcfg-fh">원천이 레포 안 CSV 일 때만 해당합니다.
-          CSV 를 고친 뒤 한 번 켜서 돌리거나, 카탈로그에서 지금 적재 를 쓰세요.</span></label>`);
+        <span class="pcfg-fh">저장소의 CSV 원천에만 적용됩니다. CSV 수정 후 1회 실행하거나 카탈로그에서 즉시 적재하세요.</span></label>`);
       row.querySelector('input').onchange = async (ev) => {
         try {
           await api(`/pipelines/${enc(pp.id)}/config`, {
@@ -925,8 +951,8 @@
   function historyView() {
     const w = el('<div class="def"><div class="def-in"></div></div>');
     const inn = $('.def-in', w);
-    inn.appendChild(el(`<div class="rule">${ic14('info')}<span>여기서 실행 은 dbt 호출 단위입니다.
-      모델마다 태스크를 나누는 설정이면 파이프라인 한 번에 여러 번 잡힙니다.</span></div>`));
+    inn.appendChild(el(`<div class="note info">${ic14('info')}<span>실행 은 dbt 호출 단위입니다.
+      모델별 태스크 분리 시 파이프라인 1회 실행이 여러 건으로 집계됩니다.</span></div>`));
 
     const tabs = el(`<div class="tabs" style="padding:0">${HTABS.map(t =>
       `<button class="tab ${S.histTab === t ? 'on' : ''}" data-ht="${t}">${t}</button>`).join('')}</div>`);
@@ -954,9 +980,9 @@
       inn.appendChild(t);
     } else if (S.histTab === '문제') {
       if (!d.failures.length) inn.appendChild(el(`<div class="empty" style="padding:34px">${ic('checkc')}
-        <span class="empty-t">최근 30일 안에 문제가 없습니다.</span></div>`));
+        <span class="empty-t">최근 30일 이상 없음</span></div>`));
       else {
-        const t = el(`<div class="tbl" style="--cols:130px minmax(0,1.2fr) 76px 70px minmax(0,1fr);border:1px solid var(--line);border-radius:var(--r-m);overflow:hidden"></div>`);
+        const t = el(`<div class="tbl" style="--cols:158px minmax(0,1.2fr) 76px 70px minmax(0,1fr);border:1px solid var(--line);border-radius:var(--r-m);overflow:hidden"></div>`);
         t.appendChild(el(`<div class="th"><span>시각</span><span>대상</span><span>상태</span><span>위반</span><span>메시지</span></div>`));
         d.failures.forEach(f => t.appendChild(el(`<div class="tr static" style="min-height:36px">
           <span class="t12 mut">${esc(fmtDT(f.ranAt))}</span>
@@ -967,7 +993,7 @@
         inn.appendChild(t);
       }
     } else {
-      const t = el(`<div class="tbl" style="--cols:130px 76px minmax(0,1.2fr) 56px 60px 84px 84px;border:1px solid var(--line);border-radius:var(--r-m);overflow:hidden"></div>`);
+      const t = el(`<div class="tbl" style="--cols:158px 76px minmax(0,1.2fr) 56px 60px 84px 84px;border:1px solid var(--line);border-radius:var(--r-m);overflow:hidden"></div>`);
       t.appendChild(el(`<div class="th"><span>시각</span><span>명령</span><span>대상</span>
         <span>노드</span><span>실패</span><span>실제</span><span>순수 실행</span></div>`));
       d.runs.forEach(r => {
@@ -984,7 +1010,7 @@
       });
       inn.appendChild(t);
       inn.appendChild(el(`<span class="t11 fnt">실제 는 dbt 호출 전체 시간, 순수 실행 은 노드 실행 시간의 합입니다.
-        차이가 크면 대부분 Spark 세션을 새로 띄우는 비용입니다.</span>`));
+        차이는 대부분 Spark 세션 시작 시간입니다.</span>`));
     }
 
     $$('[data-ht]', tabs).forEach(b => b.onclick = () => { S.histTab = b.dataset.ht; render(); });
@@ -1036,15 +1062,17 @@
 
 
   const LIN = { data: null, loading: false, err: null };
-  S.linMode = S.linMode || 'model';
-  S.linSel = S.linSel || null;          // {id} | {id, col}
+  S.linSel = S.linSel || null;          // {id} | {id, col} — 고른 모델(S.sel)과 그 안에서 고른 컬럼
+  S.linAll = !!S.linAll;                // 컬럼 모두 펼치기
+  S.linOpen = S.linOpen || {};          // 상자마다 따로 펼치거나 접은 것 {id: 펼침}
+  S.linFocus = !!S.linFocus;            // 관련 모델만 보기
+  S.linQ = S.linQ || '';                // 컬럼 이름으로 찾기
 
   function linLoad() {
     if (LIN.loading) return;
     LIN.loading = true; LIN.err = null;
     api('/lineage').then(d => {
       LIN.data = d;
-      d.__posM = d.__posC = null; d.__idx = null;
       // 모델 간선을 기존 상태(S.edges)에도 채운다 — 하단 독의
       // 입력 데이터 · 바로 다음 모델 · 데이터 계보 블록이 이걸 읽는다.
       S.edges.splice(0, S.edges.length,
@@ -1055,74 +1083,57 @@
 
   /* 모델이 바뀌면(저장·삭제 → boot) 계보도 낡는다 */
 
-  /* ── 배치 — 상류 깊이(위상)로 열을 나누고, 열 안에서는 상류의 평균 y 를 따른다 ── */
-  const LGY = 26;
-  // 폭·간격은 두 상태가 같아야 한다 — + 로 펼칠 때 상자의 x 좌표가
-  // 그대로여서 같은 화면이 확장되는 느낌이 유지된다. 높이만 자란다.
-  const linW = () => 264;
-  const linGX = () => 150;
-  // 모델 모드는 머리만(50), 컬럼 모드는 행까지. 포트 y 계산과 한 몸이다.
-  const linH = (n, colMode) => colMode ? 50 + n.cols.length * 24 : 50;
-  const linRowY = (y, i) => y + 61 + i * 24;            // 행 i 의 세로 중심
-  const linHeadY = (y) => y + 27;                       // 머리의 세로 중심
+  /* ── 상자 크기 ── 머리 52(테두리 2 + 색 띠 2 + 이름 48), 펼치면 컬럼 한 줄에 24 */
+  const LW = 224, LH = 52, LGX = 80, LGY = 16;
+  const linH = (n, open) => LH + (open ? n.cols.length * 24 + 1 : 0);
+  const linHeadY = (y) => y + 28;                       // 머리의 세로 중심
+  const linRowY = (y, i) => y + 64 + i * 24;            // 컬럼 i 의 세로 중심
+  const linX = (depth) => 24 + depth * (LW + LGX);
 
-  function linLayout(d, colMode) {
-    const ck = colMode ? '__posC' : '__posM';
-    if (d[ck]) return d[ck];
-    const up = {};
-    d.nodes.forEach(n => { up[n.id] = []; });
-    d.modelEdges.forEach(e => { if (up[e.to]) up[e.to].push(e.from); });
-    const depth = {};
-    const dep = (i, seen) => {
-      if (depth[i] !== undefined) return depth[i];
+  /* ── 앞뒤 관계 색인 ── 제외한 모델이 있어도 관계와 열은 원본으로 셈한다.
+     가렸다고 상위 모델이 줄어들거나 남은 상자가 다른 열로 옮겨 가면 안 된다. */
+  const LK = (id, col) => id + ' ' + col;
+  function linIdx() {
+    const d = LIN.data;
+    if (d.__idx) return d.__idx;
+    const x = { up: {}, down: {}, cup: {}, cdown: {}, depth: {} };
+    const add = (o, k, v) => (o[k] = o[k] || []).push(v);
+    d.modelEdges.forEach(e => { add(x.up, e.to, e.from); add(x.down, e.from, e.to); });
+    d.columnEdges.forEach(e => {
+      const a = LK(e.fromId, e.fromCol), b = LK(e.toId, e.toCol);
+      add(x.cup, b, a); add(x.cdown, a, b);
+    });
+    const dep = (i, seen) => {                          // 열 = 가장 먼 원천까지의 걸음 수
+      if (x.depth[i] !== undefined) return x.depth[i];
       if (seen.has(i)) return 0;
       seen.add(i);
-      depth[i] = up[i].length ? Math.max(...up[i].map(u => dep(u, seen))) + 1 : 0;
-      return depth[i];
+      x.depth[i] = Math.max(-1, ...(x.up[i] || []).map(u => dep(u, seen))) + 1;
+      return x.depth[i];
     };
     d.nodes.forEach(n => dep(n.id, new Set()));
+    return (d.__idx = x);
+  }
 
-    const byD = {};
-    d.nodes.forEach(n => (byD[depth[n.id]] = byD[depth[n.id]] || []).push(n));
-    const maxD = Math.max(0, ...d.nodes.map(n => depth[n.id]));
-    const pos = {};
-    const colH = [];
-    for (let c = 0; c <= maxD; c++) {
-      const col = byD[c] || [];
-      col.sort((x, y) => {
-        const ky = (n) => {
-          const us = up[n.id].filter(u => pos[u]);
-          return us.length ? us.reduce((s, u) => s + pos[u].y, 0) / us.length : 1e9;
-        };
-        return ky(x) - ky(y) || x.name.localeCompare(y.name);
+  /* 열마다 상위 모델의 평균 높이에 맞춰 놓되, 겹치면 아래로 민다 */
+  function linLayout(d, isOpen) {
+    const { up, depth } = linIdx();
+    const pos = {}, cols = [];
+    d.nodes.forEach(n => (cols[depth[n.id]] = cols[depth[n.id]] || []).push(n));
+    cols.forEach((col, c) => {
+      const want = (n) => {
+        const us = (up[n.id] || []).filter(u => pos[u]);
+        return us.length ? us.reduce((s, u) => s + pos[u].y, 0) / us.length : 0;
+      };
+      let y = 44;
+      col.map(n => [want(n), n]).sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name)).forEach(([w, n]) => {
+        y = Math.max(y, Math.round(w));
+        pos[n.id] = { x: linX(c), y };
+        y += linH(n, isOpen(n)) + LGY;
       });
-      let y = 0;
-      col.forEach(n => { pos[n.id] = { x: 40 + c * (linW(colMode) + linGX(colMode)), y }; y += linH(n, colMode) + LGY; });
-      colH[c] = Math.max(0, y - LGY);
-    }
-    const tall = Math.max(...colH, 0);
-    for (let c = 0; c <= maxD; c++)                     // 열을 세로 중앙 정렬
-      (byD[c] || []).forEach(n => { pos[n.id].y += 30 + (tall - colH[c]) / 2; });
-    d[ck] = pos;
+    });
     return pos;
   }
 
-  /* ── 컬럼 간선 색인 — 경로 탐색용 ── */
-  const LK = (id, col) => id + ' ' + col;
-  function linIdx(d) {
-    if (d.__idx) return d.__idx;
-    const byTo = {}, byFrom = {};
-    d.columnEdges.forEach((e, i) => {
-      (byTo[LK(e.toId, e.toCol)] = byTo[LK(e.toId, e.toCol)] || []).push(i);
-      (byFrom[LK(e.fromId, e.fromCol)] = byFrom[LK(e.fromId, e.fromCol)] || []).push(i);
-    });
-    d.__idx = { byTo, byFrom };
-    return d.__idx;
-  }
-
-  /* ── 선택에 따른 강조 집합 ──
-     모델 모드: 선택 모델의 상·하류 모델과 그 사이 간선.
-     컬럼 모드: 선택 컬럼이 지나가는 전체 경로(끝까지 양방향). */
   /* ── 데이터 맵에서 제외 ──────────────────────────────────────────
      맵은 카탈로그에 있는 모델을 전부 그린다. 모델이 늘어나면 정작 보려는 흐름이
      Elementary 내부 테이블·시험용 모델에 묻히는데, 그것들을 카탈로그에서 지울
@@ -1139,317 +1150,228 @@
     if (S.linHide[id]) delete S.linHide[id]; else S.linHide[id] = true;
     /* 가린 모델을 고른 상태로 두면 상세가 «없는 것» 을 가리킨다 */
     if (S.linHide[id] && S.sel === id) S.sel = null;
-    if (S.linHide[id] && S.linSel && S.linSel.id === id) S.linSel = null;
+    if (S.linHide[id]) S.pSel = (S.pSel || []).filter(x => x !== id);
     render();
   }
 
-  /* 숨긴 노드와 그 노드에 걸린 간선을 뺀 사본. 간선은 양쪽이 다 남아야 그린다 —
-     한쪽이 사라진 선은 허공으로 뻗는다. */
-  function linVisible(src) {
-    if (!src) return src;
-    if (!linHideCount()) return src;
-    const keep = new Set(src.nodes.filter(n => !linHidden(n.id)).map(n => n.id));
-    const out = {
-      nodes: src.nodes.filter(n => keep.has(n.id)),
-      modelEdges: (src.modelEdges || []).filter(e => keep.has(e.from) && keep.has(e.to)),
-      /* 컬럼 간선은 fromId/toId 다 — modelEdges 의 from/to 와 필드 이름이 다르다.
-         여기서 from/to 를 보면 전부 undefined 라 컬럼 모드의 선이 통째로 사라진다. */
-      columnEdges: (src.columnEdges || []).filter(e => keep.has(e.fromId) && keep.has(e.toId)),
-      transforms: src.transforms,
-    };
-    /* 숨김 조합이 바뀌면 레이아웃도 달라진다. 사본마다 캐시 자리를 새로 두어
-       linLayout 이 다시 계산하게 한다(원본 캐시는 건드리지 않는다). */
-    out.__posM = out.__posC = out.__idx = null;
-    return out;
+  /* 남길 모델만 추린 사본. 선은 양쪽이 다 남아야 그린다 — 한쪽이 사라진 선은 허공으로 뻗는다.
+     컬럼 간선은 fromId/toId 로, modelEdges 의 from/to 와 필드 이름이 다르다. */
+  function linOnly(src, keep) {
+    const nodes = src.nodes.filter(n => keep(n.id)), ids = new Set(nodes.map(n => n.id));
+    return { nodes,
+      modelEdges: src.modelEdges.filter(e => ids.has(e.from) && ids.has(e.to)),
+      columnEdges: src.columnEdges.filter(e => ids.has(e.fromId) && ids.has(e.toId)) };
   }
 
-  function linMarks(d) {
-    const sel = S.linSel;
-    if (!sel) return null;
-    const m = { upN: new Set(), downN: new Set(), upE: new Set(), downE: new Set(),
-                rows: new Map(), selKey: sel.col ? LK(sel.id, sel.col) : null, id: sel.id };
-    if (S.linMode === 'column' && sel.col) {
-      const { byTo, byFrom } = linIdx(d);
-      const walk = (key, dir) => {
-        const idx = dir === 'up' ? byTo : byFrom;
-        (idx[key] || []).forEach(i => {
-          const e = d.columnEdges[i];
-          const nk = dir === 'up' ? LK(e.fromId, e.fromCol) : LK(e.toId, e.toCol);
-          (dir === 'up' ? m.upE : m.downE).add(i);
-          if (!m.rows.has(nk)) { m.rows.set(nk, dir); walk(nk, dir); }
-        });
-      };
-      m.rows.set(m.selKey, 'sel');
-      walk(m.selKey, 'up'); walk(m.selKey, 'down');
-      m.rows.forEach((dir, key) => {
-        const id = key.split(' ')[0];
-        if (dir === 'up') m.upN.add(id); else if (dir === 'down') m.downN.add(id);
-      });
-    } else {
-      const walk = (id, dir) => {
-        d.modelEdges.forEach((e, i) => {
-          const hit = dir === 'up' ? e.to === id : e.from === id;
-          if (!hit) return;
-          const nx = dir === 'up' ? e.from : e.to;
-          (dir === 'up' ? m.upE : m.downE).add(i);
-          const set = dir === 'up' ? m.upN : m.downN;
-          if (!set.has(nx)) { set.add(nx); walk(nx, dir); }
-        });
-      };
-      walk(sel.id, 'up'); walk(sel.id, 'down');
-    }
-    return m;
+  /* ── 고른 것과 그 앞뒤 ──
+     모델을 고르면 상위·하위 모델 전부, 컬럼을 고르면 그 컬럼이 지나가는 길 전부.
+     여러 모델을 고르면(⌘/Ctrl) 고른 것만 남는다. */
+  function linReach(start, next) {
+    const seen = new Set();
+    for (const todo = [start]; todo.length;) (next[todo.pop()] || []).forEach(k => { if (k !== start && !seen.has(k)) { seen.add(k); todo.push(k); } });
+    return seen;
+  }
+  function linMarks() {
+    if ((S.pSel || []).length > 1) return { multi: new Set(S.pSel), has: (id) => S.pSel.includes(id) };
+    if (!LIN.data.nodes.some(n => n.id === S.sel)) return null;
+    const x = linIdx(), id = S.sel, col = S.linSel && S.linSel.id === id && S.linSel.col;
+    const m = { id, key: col && LK(id, col), has: (k) => k === id || m.up.has(k) || m.down.has(k) };
+    if (!col) return Object.assign(m, { up: linReach(id, x.up), down: linReach(id, x.down) });
+    m.cup = linReach(m.key, x.cup); m.cdown = linReach(m.key, x.cdown);
+    const ids = (keys) => new Set([...keys].map(k => k.split(' ')[0]));
+    return Object.assign(m, { up: ids(m.cup), down: ids(m.cdown) });
+  }
+
+  /* 지금 화면에 그릴 것 — 툴바의 개수 · 선택 줄 · 캔버스가 같은 값을 쓴다 */
+  function linView() {
+    const marks = linMarks();
+    const d = linOnly(LIN.data, id => !linHidden(id) && !(S.linFocus && marks && !marks.has(id)));
+    const q = S.linQ.trim().toLowerCase();
+    const hit = (c) => !!q && (c.col.toLowerCase().includes(q) || String(c.label || '').toLowerCase().includes(q));
+    const open = (n) => S.linOpen[n.id] !== undefined ? S.linOpen[n.id]
+      : S.linAll || !!(marks && marks.key && marks.has(n.id)) || n.cols.some(hit);
+    return { d, marks, hit, open, hits: q ? d.nodes.reduce((s, n) => s + n.cols.filter(hit).length, 0) : null };
+  }
+
+  /* 모델(또는 컬럼) 하나 고르기 — 맵과 카탈로그가 함께 쓴다 */
+  function linPick(id, col) {
+    S.sel = id; S.linSel = { id, col };
+    S.pSel = (byId(id) || {}).kind === 'model' ? [id] : [];
+    render();
+  }
+  /* 새로 고른 것이 가려져 있으면 보이는 곳까지 옮긴다 — 상세가 열리면 맵이 낮아지고,
+     카탈로그나 주소로 고른 모델은 처음부터 화면 밖일 수 있다. render 뒤에 부른다. */
+  let linSeen = null;
+  function linReveal() {
+    const col = S.linSel && S.linSel.id === S.sel && S.linSel.col, key = S.sel && LK(S.sel, col);
+    if (key === linSeen) return;
+    const at = S.sel && $(`.lin-node[data-lid="${CSS.escape(S.sel)}"]` + (col ? ' .lin-r.sel' : ' .lin-h'));
+    if (S.sel && !at) return;             // 아직 불러오는 중이거나 맵에서 뺀 모델
+    linSeen = key;
+    if (!at) return;
+    at.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    $('#erdWrap').cv.keep();              // scroll 이벤트는 한 박자 늦다 — 바로 이어지는 render 가 되돌리지 않게 적어 둔다
+  }
+  function linClear() {
+    S.sel = S.linSel = null; S.pSel = []; S.linFocus = false;
+    render();
+  }
+
+  /* 고른 것을 말하는 줄 — 무엇을 골랐고 앞뒤에 몇 개가 있는지 */
+  function linBar() {
+    const m = LIN.data && linMarks();
+    if (!m) return null;
+    const b = el(`<div class="lin-bar"><b class="mono">${m.multi ? `모델 ${m.multi.size}개 선택` : esc(m.key ? m.key.replace(' ', '.') : m.id)}</b>
+      <span>${m.multi ? '상위 모델은 자동으로 포함됩니다.'
+        : m.key ? `상위 컬럼 ${m.cup.size}개 · 하위 컬럼 ${m.cdown.size}개` : `상위 모델 ${m.up.size}개 · 하위 모델 ${m.down.size}개`}</span>
+      <button class="wc-toggle wc-toggle--sm sp ${S.linFocus ? 'wc-toggle--on' : ''}" role="switch" aria-checked="${S.linFocus}">관련 모델만 보기
+        <span class="wc-toggle__track"><span class="wc-toggle__knob"></span></span></button></div>`);
+    $('.wc-toggle', b).onclick = () => { S.linFocus = !S.linFocus; S.__linScroll = { l: 0, t: 0 }; render(); };
+    b.appendChild(qBtn('선택 해제', 'ghost', linClear, { size: 'sm' }));
+    return b;
   }
 
   /* ── 변환식 팝오버 ── */
   function linTxPop(anchor, d, id, col) {
-    $$('.menu').forEach(x => x.remove());
+    $$('.lin-tx').forEach(x => x.remove());
     const t = d.transforms[id + '.' + col];
     if (!t) return;
     const r = anchor.getBoundingClientRect();
-    const m = el(`<div class="menu lin-tx" style="top:${Math.round(r.bottom + 6)}px;left:${Math.round(Math.min(window.innerWidth - 480, Math.max(8, r.left - 40)))}px">
-      <span class="row g6"><span class="lin-fx" style="cursor:default">fx</span>
-        <span class="b6 t12 mono trunc">${esc(id)}.${esc(col)}</span></span>
-      <div class="code">${esc(t.sql)}</div>
-      <span class="t11 fnt" style="display:block;margin-top:7px">${t.inputs.length
-        ? '입력 ' + t.inputs.length + '개 · ' + t.inputs.map(i => esc(i.id + '.' + i.col)).join(' · ')
+    const m = el(`<div class="lin-tx" role="dialog" aria-label="변환식"
+      style="top:${Math.round(r.bottom + 6)}px;left:${Math.round(Math.max(8, Math.min(innerWidth - 336, r.right - 320)))}px">
+      <span class="row g6"><span class="lin-fx on">fx</span><b class="mono t12 trunc f1">${esc(id)}.${esc(col)}</b>
+        <button class="iconbtn" title="닫기" aria-label="닫기">${ic14('x')}</button></span>
+      <pre>${esc(t.sql)}</pre>
+      <span class="t12 mut">${t.inputs.length
+        ? `입력 컬럼 <span class="mono">${t.inputs.map(i => esc(i.id + '.' + i.col)).join(', ')}</span>`
         : '행 집계 — 특정 입력 컬럼이 없습니다.'}</span></div>`);
     document.body.appendChild(m);
-    setTimeout(() => {
-      const c = (ev) => { if (!m.contains(ev.target)) { m.remove(); document.removeEventListener('mousedown', c); } };
-      document.addEventListener('mousedown', c);
-    }, 0);
+    anchor.classList.add('on');
+    /* 아래가 모자라면 위로 붙인다 */
+    if (m.getBoundingClientRect().bottom > innerHeight - 8) m.style.top = Math.max(8, Math.round(r.top - m.offsetHeight - 6)) + 'px';
+    const off = (ev) => {
+      if (ev.type === 'keydown' ? ev.key !== 'Escape' : m.contains(ev.target) && !ev.target.closest('.iconbtn')) return;
+      m.remove(); anchor.classList.remove('on');
+      document.removeEventListener('mousedown', off); document.removeEventListener('keydown', off);
+    };
+    setTimeout(() => { document.addEventListener('mousedown', off); document.addEventListener('keydown', off); }, 0);
   }
 
 
   function erdView() {
     if (!LIN.data) {
       if (!LIN.loading && !LIN.err) linLoad();
-      const box = el(`<div class="f1" style="min-height:0;display:flex;align-items:center;justify-content:center;background:var(--canvas-bg)">
-        <div class="empty">${ic(LIN.err ? 'alert' : 'clock')}
-          <span class="empty-t">${LIN.err ? '데이터 맵을 불러오지 못했습니다.' : '데이터 맵을 불러오는 중입니다…'}</span>
-          ${LIN.err ? `<span>${esc(LIN.err)}</span><button class="btn sm" id="linRetry" style="margin-top:8px">다시 시도</button>` : ''}
-        </div></div>`);
-      const rb = $('#linRetry', box);
-      if (rb) rb.onclick = () => { LIN.err = null; render(); };
+      const box = el('<div class="erd-wrap f1"></div>');
+      if (LIN.err) {
+        const e = el(`<div class="empty lin-err">${ic('alert')}<span class="empty-t">데이터 맵을 불러오지 못했습니다.</span>
+          <span>${esc(LIN.err)} 모델과 데이터에는 영향이 없습니다.</span></div>`);
+        e.appendChild(qBtn('다시 시도', 'secondary', () => { LIN.err = null; render(); }, { icon: 'rot' }));
+        box.appendChild(e);
+      } else {
+        box.setAttribute('role', 'status'); box.setAttribute('aria-label', '데이터 맵을 불러오는 중');
+        [5, 5, 1, 1].forEach((n, c) => { for (let i = 0; i < n; i++) box.appendChild(el(`<span class="skel lin-sk" style="left:${linX(c)}px;top:${44 + i * (LH + LGY)}px"></span>`)); });
+      }
       return box;
     }
 
-    /* 데이터 맵에서 제외한 모델은 여기서 걸러 낸다.
-       LIN.data 를 직접 자르지 않고 **걸러 낸 사본**을 만드는 이유는, 원본이 서버
-       응답 캐시라서 한 번 지우면 숨김을 되돌릴 때 다시 받아야 하기 때문이다.
-       레이아웃 캐시(__posM/__posC)도 사본에 따로 붙으므로, 숨김이 바뀌면 자연히
-       다시 계산된다 — 캐시를 손으로 비울 필요가 없다. */
-    const d = linVisible(LIN.data);
-    const colMode = S.linMode === 'column';
-    const pos = linLayout(d, colMode);
-    const marks = linMarks(d);
-    const z0 = S.erdZoom || 1;
-    const w = Math.max(900, ...d.nodes.map(n => pos[n.id].x + linW(colMode) + 60));
-    const h = Math.max(520, ...d.nodes.map(n => pos[n.id].y + linH(n, colMode) + 40));
+    const { d, marks, hit, open } = linView();
+    const x = linIdx(), pos = linLayout(d, open);
+    const lanes = linLanes(d.nodes, x.depth);
+    const w = Math.max(...d.nodes.map(n => pos[n.id].x), ...lanes.map(l => l.x), 0) + LW + 32;
+    const h = Math.max(120, ...d.nodes.map(n => pos[n.id].y + linH(n, open(n)) + 64));
 
-    const holder = el(`<div class="f1" style="min-height:0;position:relative;display:flex;flex-direction:column">
+    const holder = el(`<div class="f1 col" style="min-height:0;position:relative">
       <div class="erd-wrap" id="erdWrap">
-        <div id="erdSizer" style="position:relative;width:${Math.round(w * z0)}px;height:${Math.round(h * z0)}px">
-          <div id="erdC" style="position:relative;width:${w}px;height:${h}px;transform:scale(${z0});transform-origin:0 0">
-            <svg id="linSvg" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible"></svg>
+        <div>
+          <div id="erdC">
+            ${lanes.map(l => `<div class="lin-lane" style="left:${l.x}px;color:${l.color}">${l.name} <span>${l.n}</span></div>`).join('')}
+            <svg style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible"></svg>
           </div></div></div>
-      <div class="erd-lg">
-        ${ ''}
-        <span class="row g5"><span style="width:9px;height:9px;border-radius:2px;background:var(--ok)"></span>상위 모델</span>
-        <span class="row g5"><span style="width:9px;height:9px;border-radius:2px;background:var(--warn)"></span>하위 모델</span>
-        <span class="row g5"><span class="lin-fx" style="cursor:default">fx</span>변환 컬럼</span></div>
-      <div class="zoomlbl">
-        <button class="lnk" id="linZFit" title="전체가 보이도록 배율을 맞춥니다.">화면에 맞추기</button>
-        <span style="margin:0 6px;color:var(--line)">|</span>
-        <button class="lnk" id="linZ1" title="배율을 100% 로 되돌립니다.">배율 ${Math.round(z0 * 100)}%</button></div>
+      <div class="pl-leg"><span>${linRel('상위')}상위 모델</span><span>${linRel('하위')}하위 모델</span><span><span class="lin-fx">fx</span>변환 컬럼</span></div>
     </div>`);
+    const c = $('#erdC', holder), svg = $('svg', holder);
 
-    const c = $('#erdC', holder), svg = $('#linSvg', holder);
-
-    /* 간선 — 모델 모드는 상자끼리, 컬럼 모드는 행끼리 잇는다 */
-    const path = (x0, y0, x1, y1) => {
-      const dx = Math.max(46, (x1 - x0) / 2);
-      return `M ${x0} ${y0} C ${x0 + dx} ${y0}, ${x1 - dx} ${y1}, ${x1} ${y1}`;
+    /* 연결선 — 양쪽이 다 펼쳐져 있으면 컬럼끼리, 아니면 상자끼리 한 줄로 잇는다.
+       고른 것의 길 위에 있는 선만 진하게, 상위는 초록 · 하위는 주황으로 그린다. */
+    const way = (a, b, id, up, down) => up.has(a) && (b === id || up.has(b)) ? 'on up'
+      : down.has(b) && (a === id || down.has(a)) ? 'on down' : 'dim';
+    const tone = (a, b) => !marks ? '' : !marks.multi ? way(a, b, marks.id, marks.up, marks.down)
+      : marks.has(a) && marks.has(b) ? 'on' : 'dim';
+    const line = (a, y0, b, y1, cls) => {
+      const x0 = pos[a].x + LW, x1 = pos[b].x, mid = (x0 + x1) / 2;
+      return `<path class="lin-e ${cls}" d="M ${x0} ${y0} C ${mid} ${y0}, ${mid} ${y1}, ${x1} ${y1}"/>`;
     };
-    const rowIdx = {};
-    d.nodes.forEach(n => { n.cols.forEach((cc, i) => { rowIdx[LK(n.id, cc.col)] = i; }); });
-
-    let svgBody = '';
-    if (colMode) {
-      d.columnEdges.forEach((e, i) => {
-        const a = pos[e.fromId], b = pos[e.toId];
-        const ia = rowIdx[LK(e.fromId, e.fromCol)], ib = rowIdx[LK(e.toId, e.toCol)];
-        if (!a || !b || ia === undefined || ib === undefined) return;
-        let cls = '';
-        if (marks && marks.selKey) {
-          // 컬럼 선택 — upE/downE 가 columnEdges 인덱스를 담고 있다.
-          cls = marks.upE.has(i) ? 'up' : marks.downE.has(i) ? 'down' : 'dim';
-        } else if (marks) {
-          // 모델 선택 — upE/downE 는 modelEdges 인덱스라 여기 쓰면 엉뚱한
-          // 컬럼 간선이 칠해진다. 모델 도달 집합으로 다시 판정한다.
-          const isUp = marks.upN.has(e.fromId) && (e.toId === marks.id || marks.upN.has(e.toId));
-          const isDown = marks.downN.has(e.toId) && (e.fromId === marks.id || marks.downN.has(e.fromId));
-          cls = isUp ? 'up' : isDown ? 'down' : 'dim';
-        }
-        svgBody += `<path class="lin-e ${cls}" d="${path(a.x + linW(true), linRowY(a.y, ia), b.x, linRowY(b.y, ib))}"/>`;
-      });
-    } else {
-      d.modelEdges.forEach((e, i) => {
-        const a = pos[e.from], b = pos[e.to];
-        if (!a || !b) return;
-        let cls = '';
-        if (marks) cls = marks.upE.has(i) ? 'up' : marks.downE.has(i) ? 'down' : 'dim';
-        svgBody += `<path class="lin-e ${cls}" d="${path(a.x + linW(false), linHeadY(a.y), b.x, linHeadY(b.y))}"/>`;
-      });
-    }
-    svg.innerHTML = svgBody;
+    const opened = new Set(d.nodes.filter(open).map(n => n.id)), rowI = {}, byRow = new Set();
+    d.nodes.forEach(n => n.cols.forEach((cc, i) => { rowI[LK(n.id, cc.col)] = i; }));
+    const lines = [];
+    d.columnEdges.forEach(e => {
+      const a = LK(e.fromId, e.fromCol), b = LK(e.toId, e.toCol);
+      if (!opened.has(e.fromId) || !opened.has(e.toId) || rowI[a] === undefined || rowI[b] === undefined) return;
+      byRow.add(LK(e.fromId, e.toId));
+      lines.push([marks && marks.key ? way(a, b, marks.key, marks.cup, marks.cdown) : tone(e.fromId, e.toId),
+        e.fromId, linRowY(pos[e.fromId].y, rowI[a]), e.toId, linRowY(pos[e.toId].y, rowI[b])]);
+    });
+    d.modelEdges.forEach(e => {
+      if (!byRow.has(LK(e.from, e.to))) lines.push([tone(e.from, e.to), e.from, linHeadY(pos[e.from].y), e.to, linHeadY(pos[e.to].y)]);
+    });
+    /* 진한 선이 옅은 선 위로 오게 나중에 그린다 */
+    svg.innerHTML = lines.sort((a, b) => a[0].startsWith('on') - b[0].startsWith('on')).map(([cls, ...l]) => line(...l, cls)).join('');
 
     /* 상자 */
-    const { byTo, byFrom } = linIdx(d);
     d.nodes.forEach(n => {
-      const p = pos[n.id];
-      const dd = byId(n.id) || {};
-      const color = (LAYER[dd.layer] || {}).color || 'var(--grays-gray)';
-      let ncls = '';
-      if (marks) {
-        if (n.id === marks.id && !marks.selKey) ncls = 'sel';
-        else if (colMode && marks.selKey) {
-          const has = n.cols.some(cc => marks.rows.has(LK(n.id, cc.col)));
-          ncls = n.id === marks.id ? 'sel' : has ? (marks.upN.has(n.id) ? 'up' : marks.downN.has(n.id) ? 'down' : '') : 'dim';
-        } else ncls = marks.upN.has(n.id) ? 'up' : marks.downN.has(n.id) ? 'down' : 'dim';
-      } else if (S.sel === n.id) ncls = 'sel';
-
-      const inPsel = (S.pSel || []).includes(n.id);
-      const pselRO = inPsel && pselOwnerOf(n.id);   // 남이 적재 → 여기선 입력
-      const box = el(`<div class="lin-node ${colMode ? '' : 'compact'} ${ncls} ${inPsel ? 'psel' : ''}" style="left:${p.x}px;top:${p.y}px" data-lid="${esc(n.id)}">
-        <div class="lin-t" style="background:${color}"></div>
-        <div class="lin-h" title="누르면 선택 · 두 번 누르면 정의 열기">
-          <span class="lin-n">${inPsel ? `<span class="psel-chk ${pselRO ? 'psel-ro' : ''}"
-            title="${pselRO ? `${pselRO.name} 이(가) 적재합니다 — 새 파이프라인에서는 조회 전용 입력` : '새 파이프라인이 적재할 모델'}">${ic14(pselRO ? 'eye' : 'check')}</span>` : ''}<span>${esc(n.name)}</span>
-            ${n.lineageStatus === 'unknown' ? `<span class="lin-badge" title="${esc(n.reason || '')}">연결 확인 불가</span>` : ''}
-            <span class="tag mono t11" style="margin-left:auto;flex:none">${esc(n.group)}</span></span>
-          <span class="lin-p">${esc(n.phys)}</span></div>
-        ${!colMode ? '' : n.cols.map((cc) => {
-          const key = LK(n.id, cc.col);
-          let rcls = '';
-          if (marks && colMode && marks.selKey) {
-            const dir = marks.rows.get(key);
-            rcls = dir === 'sel' ? 'sel' : dir === 'up' ? 'up' : dir === 'down' ? 'down' : 'dim';
-          }
-          const hasIn = colMode && byTo[key], hasOut = colMode && byFrom[key];
-          return `<div class="lin-r ${rcls}" data-lcol="${esc(cc.col)}">
-            ${hasIn ? '<span class="lin-port l"></span>' : ''}
-            <span class="lin-c" title="${esc(cc.label !== cc.col ? cc.label + ' · ' + cc.col : cc.col)}">${esc(cc.col)}</span>
+      const isOpen = opened.has(n.id);
+      const rel = !marks || marks.multi ? '' : marks.up.has(n.id) ? '상위' : marks.down.has(n.id) ? '하위' : '';
+      const cls = !marks ? '' : !marks.has(n.id) ? 'dim' : marks.multi || n.id === marks.id ? 'sel' : marks.up.has(n.id) ? 'up' : 'down';
+      const ro = marks && marks.multi && marks.has(n.id) && pselOwnerOf(n.id);     // 남이 적재하는 모델 → 여기선 읽기만
+      const box = el(`<div class="lin-node ${cls}" style="left:${pos[n.id].x}px;top:${pos[n.id].y}px" data-lid="${esc(n.id)}">
+        <i style="background:${KINDC[n.group] || KINDC.SOURCE}"></i>
+        <div class="lin-h">
+          <button class="lin-n" aria-pressed="${cls === 'sel'}" title="${esc(n.name)}\n클릭: 선택 · 더블클릭: 정의 열기 · ⌘/Ctrl+클릭: 다중 선택">
+            <b>${esc(n.name)}</b><span>${esc(n.phys)}</span></button>
+          ${n.lineageStatus === 'unknown' ? `<span class="lin-q" title="연결 확인 불가 — ${esc(n.reason || '컬럼 연결을 알 수 없습니다.')}">?</span>` : ''}
+          ${ro ? `<span class="pl-rel lin-rel" title="${esc(ro.name)} 이(가) 적재 — 새 파이프라인에서는 조회 전용입니다.">읽기</span>` : ''}
+          ${rel ? linRel(rel) : ''}
+          <button class="lin-tg" aria-expanded="${isOpen}" aria-label="컬럼 펼치기 · 접기" title="컬럼 펼치기 · 접기">${ic14('chev')}</button></div>
+        ${!isOpen ? '' : `<div class="lin-cs">${n.cols.map(cc => {
+          const key = LK(n.id, cc.col), sel = marks && marks.key === key;
+          const path = !marks || !marks.key ? '' : marks.cup.has(key) ? 'on up' : marks.cdown.has(key) ? 'on down' : '';
+          return `<div class="lin-r ${sel ? 'sel' : path ? path : hit(cc) ? 'hit' : marks && marks.key ? 'off' : ''}" data-lcol="${esc(cc.col)}">
+            <i class="${x.cup[key] ? 'on' : ''}"></i>
+            <button aria-pressed="${!!sel}" title="${esc(cc.label && cc.label !== cc.col ? cc.label + ' · ' + cc.col : cc.col)}">
+              <span>${esc(cc.col)}</span></button>
             ${cc.status === 'unknown' ? '<span class="lin-q" title="이 컬럼은 연결을 확인할 수 없습니다.">?</span>' : ''}
-            ${cc.tx ? `<span class="lin-fx" data-fx="${esc(cc.col)}" title="변환식 보기">fx</span>` : ''}
-            <span class="lin-y">${esc(cc.type || '')}</span>
-            ${hasOut ? '<span class="lin-port r"></span>' : ''}
-          </div>`;
-        }).join('')}
-      </div>`);
+            ${cc.tx ? `<button class="lin-fx" data-fx="${esc(cc.col)}" title="변환식 보기" aria-label="${esc(cc.col)} 변환식 보기">fx</button>` : ''}
+            <em>${esc(cc.type || '')}</em>
+            <i class="${x.cdown[key] ? 'on' : ''}"></i></div>`;
+        }).join('')}</div>`}</div>`);
 
-      const head = $('.lin-h', box);
-      head.onclick = (ev) => {
-        if (ev.metaKey || ev.ctrlKey) { pselAdd(d, n.id); return; }
-        S.sel = n.id; S.linSel = { id: n.id };
-        S.pSel = (n.dbtType === 'model') ? [n.id] : [];
-        render();
-      };
-      head.ondblclick = () => { S.sel = n.id; S.mView = 'def'; S.mTab = '기본 정보'; render(); };
+      const many = (ev) => ev.metaKey || ev.ctrlKey;
+      $('.lin-n', box).onclick = (ev) => many(ev) ? pselAdd(LIN.data, n.id) : linPick(n.id);
+      $('.lin-n', box).ondblclick = () => { S.mView = 'def'; S.mTab = '기본 정보'; linPick(n.id); };
+      $('.lin-tg', box).onclick = () => { S.linOpen[n.id] = !isOpen; render(); };
       $$('.lin-r', box).forEach(row => {
-        row.onclick = (ev) => {
-          if (ev.metaKey || ev.ctrlKey) { pselAdd(d, n.id); return; }
-          S.sel = n.id;
-          S.linSel = colMode ? { id: n.id, col: row.dataset.lcol } : { id: n.id };
-          S.pSel = (n.dbtType === 'model') ? [n.id] : [];
-          render();
-        };
+        const col = row.dataset.lcol;
+        /* 고른 컬럼을 다시 누르면 모델만 고른 상태로 돌아간다 */
+        $('button', row).onclick = (ev) => many(ev) ? pselAdd(LIN.data, n.id)
+          : linPick(n.id, marks && marks.key === LK(n.id, col) ? undefined : col);
       });
-      $$('[data-fx]', box).forEach(fx => {
-        fx.onclick = (ev) => { ev.stopPropagation(); linTxPop(fx, d, n.id, fx.dataset.fx); };
-      });
+      $$('[data-fx]', box).forEach(fx => { fx.onclick = () => linTxPop(fx, LIN.data, n.id, fx.dataset.fx); });
       c.appendChild(box);
     });
 
-
-    wireLin(holder, w, h);
-    $('#linZ1', holder).onclick = () => { S.erdZoom = 1; render(); };
-    $('#linZFit', holder).onclick = () => linFit();
-    /* 첫 진입에 자동으로 맞추지 않는다 — 계보가 깊어질수록(열 하나당 414px) 자동
-       맞춤 배율이 끝없이 내려가, 모델이 늘어날수록 처음 보는 화면이 작아졌다.
-       파이프라인 흐름·파이프라인 상세도 자동 맞춤 없이 100% 로 들어오므로,
-       세 캔버스가 이제 같은 배율로 시작한다. 전체를 보려면 「화면에 맞추기」다. */
+    /* 처음부터 화면에 맞추지 않는다 — 모델이 늘수록 처음 보는 화면이 작아진다. 전체를 보려면 「화면에 맞추기」다. */
+    wireCanvas({ host: holder, wrap: $('#erdWrap', holder), w, h, zoom: 'erdZoom', pos: '__linScroll',
+      onBlank: () => { if (S.sel || (S.pSel || []).length) linClear(); } });
     return holder;
   }
+  const linRel = (t) => `<span class="pl-rel lin-rel ${t === '상위' ? 'up' : 'down'}">${t}</span>`;
 
-
-
-  function linFit() {
-    const wrap = document.getElementById('erdWrap');
-    const c = document.getElementById('erdC');
-
-    if (!wrap || !c || wrap.clientWidth < 80 || wrap.clientHeight < 80) return;
-    const w = parseFloat(c.style.width) || c.offsetWidth;
-    const h = parseFloat(c.style.height) || c.offsetHeight;
-    if (!w || !h) return;
-    const z = Math.max(0.3, Math.min(1, (wrap.clientWidth - 48) / w, (wrap.clientHeight - 48) / h));
-    S.erdZoom = Math.round(z * 100) / 100;
-    S.__linScroll = { l: 0, t: 0 };   // 맞추기는 의도된 이동 — 원점 기준으로 다시 본다
-    render();
-    const w2 = $('#erdWrap');
-    if (w2) { w2.scrollLeft = 0; w2.scrollTop = 0; }
-  }
-
-  function wireLin(holder, w, h) {
-    const wrap = $('#erdWrap', holder), sizer = $('#erdSizer', holder), c = $('#erdC', holder);
-    // 어디를 보고 있었는지 기억한다 — 선택 클릭마다 전체를 다시 그리는 구조라,
-    // 이게 없으면 모델을 누를 때마다 화면이 원점으로 튄다.
-    wrap.addEventListener('scroll', () => {
-      S.__linScroll = { l: wrap.scrollLeft, t: wrap.scrollTop };
-    }, { passive: true });
-    const Z = () => S.erdZoom || 1;
-    wrap.addEventListener('wheel', (ev) => {
-      ev.preventDefault();
-      const old = Z();
-      // 확대 폭은 휠 이동량에 비례시키고 이벤트당 3% 로 묶는다.
-      // 고정 배수(1.08)로 두면 트랙패드 한 번에 이벤트가 10개씩 들어와
-      // 가볍게 밀어도 배율이 두 배가 된다(측정: 스와이프 1회에 0.86 → 1.71).
-      // 계수는 앱의 다른 캔버스와 같은 값이다.
-      const step = Math.min(Math.abs(ev.deltaY) * 0.0006, 0.03);
-      const nz = Math.max(0.3, Math.min(2, old * (ev.deltaY < 0 ? 1 + step : 1 - step)));
-      if (Math.abs(nz - old) < 0.002) return;
-      const r0 = wrap.getBoundingClientRect();
-      const px = ev.clientX - r0.left + wrap.scrollLeft, py = ev.clientY - r0.top + wrap.scrollTop;
-      S.erdZoom = nz;
-      sizer.style.width = Math.round(w * nz) + 'px';
-      sizer.style.height = Math.round(h * nz) + 'px';
-      c.style.transform = 'scale(' + nz + ')';
-      wrap.scrollLeft += px * (nz / old) - px;
-      wrap.scrollTop += py * (nz / old) - py;
-      const zl = $('#linZ1', holder);
-      if (zl) zl.textContent = '배율 ' + Math.round(nz * 100) + '%';
-    }, { passive: false });
-
-    let pan = null;
-    wrap.addEventListener('mousedown', (ev) => {
-      if (ev.target.closest('.lin-node') || ev.button !== 0) return;
-      pan = { x: ev.clientX, y: ev.clientY, l: wrap.scrollLeft, t: wrap.scrollTop, moved: false };
-      const mv = (e2) => {
-        if (Math.abs(e2.clientX - pan.x) + Math.abs(e2.clientY - pan.y) > 3) pan.moved = true;
-        wrap.scrollLeft = pan.l - (e2.clientX - pan.x);
-        wrap.scrollTop = pan.t - (e2.clientY - pan.y);
-      };
-      const up = () => {
-        document.removeEventListener('mousemove', mv);
-        document.removeEventListener('mouseup', up);
-        if (pan && !pan.moved && (S.linSel || (S.pSel && S.pSel.length))) {
-          S.linSel = null; S.pSel = []; render();
-        }
-        pan = null;
-      };
-      document.addEventListener('mousemove', mv);
-      document.addEventListener('mouseup', up);
+  /* 열 머리말 — 구분마다 그 구분이 처음 나오는 열에 적는다. 같은 열이면 다음 열로 민다. */
+  function linLanes(nodes, depth) {
+    let last = -1;
+    return GRPS.map(g => ({ g, ns: nodes.filter(n => n.group === g) })).filter(l => l.ns.length).map(({ g, ns }) => {
+      last = Math.max(last + 1, Math.min(...ns.map(n => depth[n.id])));
+      return { name: g, n: ns.length, color: KINDC[g], x: linX(last) };
     });
   }
 
@@ -1461,7 +1383,7 @@
 
 
 
-  const DOCK_TABS_51 = [['info', '모델 정보'], ['quality', '품질 규칙'],
+  const DOCK_TABS_51 = [['info', '모델 정보'], ['def', '정의'], ['quality', '품질 규칙'],
                         ['preview', '데이터 미리보기'], ['hist', '변경 이력']];
 
 
@@ -1528,7 +1450,7 @@
       // 클래스 이름은 pn-ro 다. 두 글자짜리 ro 는 app.css 의 다른 규칙과 부딪힌다.
       e.classList.add('pn-ro');
       e.title = (byId(n.id) || {}).name +
-        '\n조회 전용 — 적재는 소유한 파이프라인이 수행합니다. 여기서는 읽기만 합니다.';
+        '\n조회 전용 — 적재는 담당 파이프라인에서 수행합니다.';
       const seq = $('.pn-seq', e); if (seq) seq.textContent = 'RO';
       const owner = PIPES.find(x => x.id !== pp.id && x.__flow
                                && (x.__flow.order || []).includes(n.id));
@@ -1573,7 +1495,7 @@
               .map(nd => nd.id))];
           return `<p class="pcfg-note">${watch.length
             ? '갱신 감시 대상: ' + [...new Set(watch)].map(esc).join(' · ')
-            : '⚠ 감시할 입력(조회 전용 모델·원천)이 없어 이 방식을 쓸 수 없습니다.'}</p>`;
+            : '⚠ 감시할 입력(조회 전용 모델·원천)이 없어 이 방식을 사용할 수 없습니다.'}</p>`;
         })() : ''}
         ${cur === 'upstream' ? `
           <div class="pcfg-f"><span class="pcfg-fl">선행 파이프라인</span>
@@ -1582,7 +1504,7 @@
             ${PIPES.filter(x => x.id !== pp.id).map(x =>
               `<option value="${x.id}" ${pp.upstreamId === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}
           </select>
-          <span class="pcfg-fh">조건: 성공(Success) 시 실행. 선행이 실패하면 이 파이프라인은 돌지 않습니다.</span></div>` : ''}
+          <span class="pcfg-fh">조건: 성공(Success) 시 실행. 선행 실패 시 실행하지 않습니다.</span></div>` : ''}
       </div>`);
 
       const trigSlot = $('#pcSlotTrig', w);
@@ -1773,29 +1695,29 @@
                 <span class="t11 fnt">${esc(o.name || '')} 적재</span></span>`;
             }).join('')}
           </div>
-          <span class="fr-h">이 모델들은 여기서 읽기만 합니다. 적재는 지금 담당하는 파이프라인이 계속 맡습니다.</span></div>` : ''}
+          <span class="fr-h">조회 전용 모델입니다. 적재는 기존 담당 파이프라인에서 수행합니다.</span></div>` : ''}
         ` : `
         <div class="fr"><span class="fr-l">실행 대상 모델</span>
           <div class="col g4" style="border:1px solid var(--line);border-radius:6px;padding:8px;max-height:200px;overflow:auto">
             ${models.map(d => {
               const ow = ownerOf(d.id);
               return `<label class="chkrow" style="${ow ? 'opacity:.55;cursor:not-allowed' : ''}"
-                  title="${ow ? esc(ow.name) + ' 이(가) 적재합니다 — 대상이 아니라 조회 전용 입력으로 쓰입니다.' : esc(d.phys)}">
+                  title="${ow ? esc(ow.name) + ' 이(가) 적재 — 조회 전용 입력으로 사용됩니다.' : esc(d.phys)}">
                 <input type="checkbox" class="chk" data-npt="${esc(d.id)}" ${ow ? 'disabled' : ''} ${!ow && d.id === preselect ? 'checked' : ''}>
                 ${layerTag(d.layer)}<span class="t12 trunc">${esc(d.name)}</span>
                 ${ow ? `<span class="t11 fnt sp trunc" style="max-width:180px">「${esc(ow.name)}」가 적재</span>` : ''}
               </label>`; }).join('')}
           </div>
           ${models.every(d => ownerOf(d.id))
-            ? `<div class="note warn" style="margin-top:6px">${ic14('alert')}<span>모든 모델의 적재를 이미 다른 파이프라인이 맡고 있습니다.
-               새 파이프라인을 만들려면 <b>데이터 모델</b>에서 새 모델(예: 기존 모델을 참조하는 리포트용 모델)을 먼저 만드세요 —
+            ? `<div class="note warn" style="margin-top:6px">${ic14('alert')}<span>모든 모델이 다른 파이프라인의 실행 대상으로 지정되어 있습니다.
+               새 파이프라인을 생성하려면 <b>데이터 모델</b>에서 새 모델(예: 기존 모델을 참조하는 리포트용 모델)을 먼저 생성하세요 —
                그 모델이 이 파이프라인의 실행 대상이 되고, 참조한 모델은 조회 전용 입력이 됩니다.</span></div>`
-            : `<span class="fr-h">상위 모델은 자동으로 포함됩니다. 다른 파이프라인이 적재하는 모델에서 이어서 만들면
+            : `<span class="fr-h">상위 모델은 자동으로 포함됩니다. 다른 파이프라인이 적재하는 모델에서 이어서 생성하면
                그 모델은 조회 전용 입력이 되고, 선행 연결을 제안받습니다.</span>`}</div>
         `}
       </div></div>
       <div class="modal-f"><button class="btn sp" data-close>취소</button>
-        <button class="btn pri" id="npOk">${ic14('plus')}만들기</button></div>`;
+        <button class="btn pri" id="npOk">${ic14('plus')}생성</button></div>`;
 
     const { m, close } = modal(body());
     const tg = $('#npTg', m);
@@ -1808,7 +1730,7 @@
       const name = $('#npN', m).value.trim();
       const targets = fixedTargets || $$('[data-npt]:checked', m).map(x => x.dataset.npt);
       if (!name) { toast('파이프라인 이름을 입력해 주세요.', 'warn'); return; }
-      if (!targets.length) { toast('실행 대상 모델을 골라 주세요.', 'warn'); return; }
+      if (!targets.length) { toast('실행 대상 모델을 선택해 주세요.', 'warn'); return; }
       if (trig.v === 'upstream' && !$('#npU', m).value) {
         toast('선행 파이프라인을 선택해 주세요.', 'warn'); return;
       }
@@ -1829,255 +1751,11 @@
         close();
         S.pSel = [];
         await boot({ keep: true });
-        toast(`${name} 파이프라인을 만들었습니다.`);
+        toast(`${name} 파이프라인을 생성했습니다.`);
         openPipeTab(p.id);
       } catch (e) { btn.disabled = false; fail(e); }
     };
   }
-
-  function wirePdagZoom(wrap, w, h) {
-    const sizer = $('#pdagSizer', wrap), c = $('#pdagC', wrap);
-    const Z = () => S.pdagZoom || 1;
-    wrap.addEventListener('wheel', (ev) => {
-      ev.preventDefault();
-      const old = Z();
-      const step = Math.min(Math.abs(ev.deltaY) * 0.0006, 0.03);
-      const nz = Math.max(0.3, Math.min(2, old * (ev.deltaY < 0 ? 1 + step : 1 - step)));
-      if (Math.abs(nz - old) < 0.002) return;
-      const r0 = wrap.getBoundingClientRect();
-      const px = ev.clientX - r0.left + wrap.scrollLeft, py = ev.clientY - r0.top + wrap.scrollTop;
-      S.pdagZoom = nz;
-      sizer.style.width = Math.round(w * nz) + 'px';
-      sizer.style.height = Math.round(h * nz) + 'px';
-      c.style.transform = 'scale(' + nz + ')';
-      wrap.scrollLeft += px * (nz / old) - px;
-      wrap.scrollTop += py * (nz / old) - py;
-      const lb = $('#pdagZ1');
-      if (lb) lb.textContent = '배율 ' + Math.round(nz * 100) + '%';
-      S.__pfScroll = { l: wrap.scrollLeft, t: wrap.scrollTop };
-    }, { passive: false });
-
-    let pan = null;
-    wrap.addEventListener('mousedown', (ev) => {
-      if (ev.target.closest('.pf-n') || ev.target.closest('[data-edel]') || ev.button !== 0) return;
-      pan = { x: ev.clientX, y: ev.clientY, l: wrap.scrollLeft, t: wrap.scrollTop, moved: false };
-      const mv = (e2) => {
-        if (Math.abs(e2.clientX - pan.x) + Math.abs(e2.clientY - pan.y) > 3) pan.moved = true;
-        wrap.scrollLeft = pan.l - (e2.clientX - pan.x);
-        wrap.scrollTop = pan.t - (e2.clientY - pan.y);
-      };
-      const up = () => {
-        document.removeEventListener('mousemove', mv);
-        document.removeEventListener('mouseup', up);
-        if (pan && !pan.moved && S.pdagSel) { S.pdagSel = null; render(); }
-        pan = null;
-      };
-      document.addEventListener('mousemove', mv);
-      document.addEventListener('mouseup', up);
-    });
-  }
-
-  function pdagView() {
-    const box = el('<div class="f1" style="min-height:0;position:relative;display:flex;flex-direction:column"></div>');
-    if (!PF.data) {
-      if (!PF.loading && !PF.err) pdagLoad();
-      box.appendChild(el(`<div class="empty" style="margin:auto">${ic(PF.err ? 'alert' : 'clock')}
-        <span class="empty-t">${PF.err ? '흐름을 불러오지 못했습니다.' : '파이프라인 흐름을 불러오는 중…'}</span>
-        ${PF.err ? `<span>${esc(PF.err)}</span>` : ''}</div>`));
-      return box;
-    }
-    const d = PF.data;
-    const up = {}; d.nodes.forEach(n => { up[n.id] = []; });
-    d.edges.forEach(e => { if (up[e.to]) up[e.to].push(e.from); });
-    const depth = {};
-    const dep = (i, g) => {
-      if (depth[i] !== undefined) return depth[i];
-      if (g.has(i)) return 0;
-      g.add(i);
-      depth[i] = up[i].length ? Math.max(...up[i].map(u => dep(u, g))) + 1 : 0;
-      return depth[i];
-    };
-    d.nodes.forEach(n => dep(n.id, new Set()));
-    const byD = {};
-    d.nodes.forEach(n => (byD[depth[n.id]] = byD[depth[n.id]] || []).push(n));
-    const NW = 230, GX = 130, NH = 64, GY = 22;
-    const pos = {};
-    Object.keys(byD).map(Number).sort((a, b) => a - b).forEach(c => {
-      byD[c].forEach((n, i) => { pos[n.id] = { x: 40 + c * (NW + GX), y: 34 + i * (NH + GY) }; });
-    });
-    const w = Math.max(760, ...d.nodes.map(n => pos[n.id].x + NW + 60));
-    const h = Math.max(320, ...d.nodes.map(n => pos[n.id].y + NH + 40));
-
-    /* 상단 막대는 조작 안내만 남긴다.
-       제목(「실행 의존성」)은 탭 이름(「파이프라인 흐름」)이 이미 말하고 있었고,
-       개수(수집 N · 가공 N · 연결 N)는 흐름도에 그려진 것을 세어 옮겨 적은 값이라
-       화면을 보면 알 수 있는 것을 한 번 더 말하는 자리였다. */
-    box.appendChild(el(`<div class="mod-bar">
-      <span class="t11 fnt trunc" style="flex:1 1 auto;min-width:0;padding:0 14px">
-        ${R().canPipeEdit
-          ? '파이프라인을 누르면 탭으로 열림 · 연결점을 끌어 성공 시 실행 연결 · 연결 라벨을 눌러 해제'
-          : '파이프라인을 누르면 탭으로 열립니다'}</span></div>`));
-    const z0 = S.pdagZoom || 1;
-    const wrap = el(`<div class="erd-wrap f1" id="pdagWrap">
-      <div id="pdagSizer" style="position:relative;width:${Math.round(w * z0)}px;height:${Math.round(h * z0)}px">
-      <div id="pdagC" style="position:relative;width:${w}px;height:${h}px;transform:scale(${z0});transform-origin:0 0">
-        <svg style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible">
-          ${d.edges.map(e => {
-            const a = pos[e.from], b = pos[e.to];
-            if (!a || !b) return '';
-            const x0 = a.x + NW, y0 = a.y + NH / 2, x1 = b.x, y1 = b.y + NH / 2;
-            const dx = Math.max(40, (x1 - x0) / 2), mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
-            // 수집 → 가공은 Asset 연결이다. 모델이 그 원천을 참조해서 생긴 것이라
-            // 여기서 끊을 수 없다 — 끊으려면 모델의 source() 를 지워야 한다.
-            const asset = e.cond === 'asset';
-            const lw = asset ? 78 : 52;
-            return `<path class="lin-e up" d="M ${x0} ${y0} C ${x0 + dx} ${y0}, ${x1 - dx} ${y1}, ${x1} ${y1}"/>
-              <g transform="translate(${mx},${my})" ${asset ? '' : `data-edel="${esc(e.to)}" data-efrom="${esc(e.from)}"`}
-                 style="pointer-events:auto;cursor:${asset ? 'default' : 'pointer'}">
-                <rect x="${-lw / 2}" y="-9" width="${lw}" height="18" rx="5"
-                 fill="var(--surface)" stroke="var(--ok-line)"/>
-                <text text-anchor="middle" dominant-baseline="central" font-size="10"
-                 fill="var(--ok)">${asset ? '적재 완료 시' : '성공 시'}</text>
-                <title>${asset ? '수집이 이 원천을 채우면 실행됩니다. 모델이 참조해 생긴 연결이라 여기서 끊을 수 없습니다.'
-                               : '누르면 연결을 해제합니다'}</title></g>`;
-          }).join('')}
-        </svg>
-        ${d.nodes.map(n => `
-          <div class="lin-node compact pf-n ${n.id === S.pipe ? 'sel' : ''}" data-pf="${esc(n.id)}"
-               style="left:${pos[n.id].x}px;top:${pos[n.id].y}px;width:${NW}px;cursor:pointer">
-            <div class="lin-t" style="background:${n.status === 'err' ? 'var(--err)' : n.status === 'run' ? 'var(--pri)' : n.status === 'ok' ? 'var(--ok)' : 'var(--grays-gray)'}"></div>
-            <div class="lin-h" style="cursor:pointer">
-              <span class="lin-n"><span>${esc(n.name)}</span>
-                <span style="margin-left:auto;flex:none">${pipeBadge(n.status)}</span></span>
-              <span class="lin-p">${n.kind === 'ingest'
-                ? `수집 · ${esc(n.phys || '')}`
-                : `${n.triggerType === 'upstream' ? '선행 완료 후'
-                    : n.triggerType === 'manual' ? '수동 실행'
-                    : n.triggerType === 'data_event' ? '데이터 이벤트' : esc(n.freq)} · 모델 ${n.modelCount}개`
-                }${n.paused ? ' · 일시정지' : ''}</span>
-            </div>
-            <span class="pf-port l"></span>
-            ${R().canPipeEdit ? `<span class="pf-port r" data-pconn="${esc(n.id)}" title="끌어서 후행 파이프라인에 연결"></span>` : ''}
-            ${R().canPipeEdit ? `<button class="pf-x" data-pfdel="${esc(n.id)}" title="파이프라인 삭제 — 모델과 데이터는 남습니다">${ic14('x')}</button>` : ''}</div>`).join('')}
-      </div></div></div>`);
-    // 보던 위치를 기억한다 — 선택 클릭마다 다시 그리므로
-    wrap.addEventListener('scroll', () => {
-      S.__pfScroll = { l: wrap.scrollLeft, t: wrap.scrollTop };
-    }, { passive: true });
-    box.appendChild(wrap);
-    box.appendChild(el(`<div class="zoomlbl">
-      <button class="lnk" id="pdagFit" title="전체가 보이도록 배율을 맞춥니다.">화면에 맞추기</button>
-      <span style="margin:0 6px;color:var(--line)">|</span>
-      <button class="lnk" id="pdagZ1" title="배율을 100% 로 되돌립니다.">배율 ${Math.round(z0 * 100)}%</button></div>`));
-    $('#pdagZ1', box).onclick = () => { S.pdagZoom = 1; render(); };
-    $('#pdagFit', box).onclick = () => {
-      const z = Math.max(0.3, Math.min(1, (wrap.clientWidth - 48) / w, (wrap.clientHeight - 48) / h));
-      S.pdagZoom = Math.round(z * 100) / 100;
-      S.__pfScroll = { l: 0, t: 0 };
-      render();
-    };
-    wirePdagZoom(wrap, w, h);
-    $$('.pf-n', wrap).forEach(x => {
-      // 한 번 클릭으로 연다 — 선택만 하는 중간 상태는 쓸 데가 없었다.
-      x.onclick = () => { S.pdagSel = x.dataset.pf; openPipeTab(x.dataset.pf); };
-      x.ondblclick = () => openPipeTab(x.dataset.pf);
-      if (S.pdagSel === x.dataset.pf) x.classList.add('sel');
-      x.title = '누르면 탭으로 열립니다 · 우클릭하면 설정 메뉴';
-      /* 우클릭 — 실행 설정·정보·삭제. 파이프라인을 열지 않고도 손댈 수 있어야 한다 */
-      x.oncontextmenu = (ev) => {
-        ev.preventDefault(); ev.stopPropagation();
-        const pp = PIPES.find(y => y.id === x.dataset.pf);
-        if (pp) pipeNodeMenu(pp, ev.clientX, ev.clientY);
-      };
-    });
-
-    /* 노드의 × — 파이프라인 삭제 */
-    $$('[data-pfdel]', wrap).forEach(b => {
-      b.onclick = (ev) => {
-        ev.stopPropagation();
-        const pp = PIPES.find(x => x.id === b.dataset.pfdel);
-        if (pp) deletePipeline(pp);
-      };
-      b.ondblclick = (ev) => ev.stopPropagation();
-    });
-
-    /* 연결 해제 — 트리거 관계만 끊는다. 모델 의존성과는 무관하다. */
-    const setTrigger = async (pid, body, msg) => {
-      try {
-        await api(`/pipelines/${enc(pid)}/config`, { method: 'PUT', body: JSON.stringify(body) });
-        PF.data = null; toast(msg); await boot({ keep: true }); render();
-      } catch (e) { fail(e); }
-    };
-    $$('g[data-edel]', wrap).forEach(g => {
-      g.addEventListener('click', async (ev) => {
-        ev.stopPropagation();
-        if (!R().canPipeEdit) return;
-        const to = g.dataset.edel;
-        const pp = PIPES.find(x => x.id === to) || {};
-        const from = PIPES.find(x => x.id === g.dataset.efrom) || {};
-        const nx = (pp.freq && pp.freq !== '수동 실행') ? 'schedule' : 'manual';
-        const ok = await confirmModal({
-          title: '파이프라인 연결 해제',
-          tone: 'warn',
-          ok: '연결 해제',
-          body: `${esc(from.name)} → ${esc(pp.name)} 트리거 연결을 해제합니다.<br>` +
-                `해제하면 ${esc(pp.name)} 은(는) <b>${nx === 'schedule' ? esc(pp.freq) + ' 예약' : '수동'}</b> 실행으로 돌아갑니다.<br>` +
-                `모델 사이의 데이터 의존성은 바뀌지 않습니다.`,
-        });
-        if (!ok) return;
-        setTrigger(to, { trigger_type: nx, clear_upstream: true },
-                   `연결을 해제했습니다 — ${pp.name} 은(는) 이제 독립 실행됩니다.`);
-      });
-    });
-
-    /* 포트 드래그 → 성공 시 연결 생성 */
-    const inner = $('svg', wrap).parentElement;
-    $$('[data-pconn]', wrap).forEach(port => {
-      port.addEventListener('mousedown', (ev) => {
-        ev.preventDefault(); ev.stopPropagation();
-        const from = port.dataset.pconn;
-        const svg = $('svg', wrap);
-        const zz = S.pdagZoom || 1;         // 캔버스는 scale() 로 확대돼 있다
-        const r0 = inner.getBoundingClientRect();
-        const p0 = port.getBoundingClientRect();
-        const x0 = (p0.left - r0.left + 4) / zz, y0 = (p0.top - r0.top + 4) / zz;
-        const tmp = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-        tmp.setAttribute('class', 'lin-e up');
-        tmp.setAttribute('stroke-dasharray', '5 4');
-        svg.appendChild(tmp);
-        const mv = (e2) => {
-          const x1 = (e2.clientX - r0.left) / zz, y1 = (e2.clientY - r0.top) / zz;
-          const dx = Math.max(30, (x1 - x0) / 2);
-          tmp.setAttribute('d', `M ${x0} ${y0} C ${x0 + dx} ${y0}, ${x1 - dx} ${y1}, ${x1} ${y1}`);
-          $$('.pf-n', wrap).forEach(nn => nn.classList.toggle('drop',
-            nn.dataset.pf !== from && nn.contains(document.elementFromPoint(e2.clientX, e2.clientY))));
-        };
-        const up = (e2) => {
-          document.removeEventListener('mousemove', mv);
-          document.removeEventListener('mouseup', up);
-          tmp.remove();
-          const hit = document.elementFromPoint(e2.clientX, e2.clientY);
-          const node = hit && hit.closest('.pf-n');
-          $$('.pf-n', wrap).forEach(nn => nn.classList.remove('drop'));
-          if (!node || node.dataset.pf === from) return;
-          const to = node.dataset.pf;
-          const pp = PIPES.find(x => x.id === to) || {};
-          setTrigger(to, { trigger_type: 'upstream', upstream_pipeline_id: from },
-                     `${(PIPES.find(x => x.id === from) || {}).name} 성공 후 ${pp.name} 이(가) 실행됩니다.`);
-        };
-        document.addEventListener('mousemove', mv);
-        document.addEventListener('mouseup', up);
-      });
-    });
-    // 실행 중인 파이프라인이 있으면 상태를 폴링한다
-    if (d.nodes.some(nd => nd.status === 'run') && !PF.__t) {
-      PF.__t = setTimeout(() => { PF.__t = null; PF.data = null;
-        if (S.page === 'pipeline' && S.openPipe === 'deps') render(); }, 5000);
-    }
-    return box;
-  }
-
-
 
   S.openPipes = S.openPipes || [];        // 열린 파이프라인 탭(id 순서 유지)
   S.openPipe = S.openPipe || 'deps';      // 'deps' | 파이프라인 id
@@ -2180,6 +1858,8 @@
     const sel = S.pSel || [];
     if (sel.includes(id)) {                     // 다시 누르면 해제
       S.pSel = sel.filter(x => x !== id);
+      if (!S.pSel.length) { linClear(); return; }
+      if (S.sel === id) S.sel = S.pSel[S.pSel.length - 1];
       render(); return;
     }
     if (!sel.length) { S.pSel = [id]; S.sel = id; render(); return; }
@@ -2224,10 +1904,10 @@
       return { ok: false, reason: '파이프라인을 생성하려면 모델을 선택하세요. (⌘/Ctrl+클릭으로 여러 개)' };
     const { load, read } = pselSplit();
     if (!load.length)
-      return { ok: false, reason: '선택한 모델은 모두 다른 파이프라인이 적재합니다. 이 파이프라인이 적재할 모델을 하나 이상 함께 선택하세요 — 고른 모델은 조회 전용 입력이 됩니다.' };
+      return { ok: false, reason: '선택한 모델은 모두 다른 파이프라인이 적재합니다. 이 파이프라인이 적재할 모델을 하나 이상 함께 선택하세요 — 선택한 모델은 조회 전용 입력이 됩니다.' };
     return { ok: true, reason: read.length
-      ? `적재 ${load.length}개 · 조회 전용 입력 ${read.length}개로 파이프라인을 만듭니다.`
-      : '선택한 모델로 파이프라인을 만듭니다. 상위 모델은 자동 포함됩니다.' };
+      ? `적재 ${load.length}개 · 조회 전용 입력 ${read.length}개로 파이프라인을 생성합니다.`
+      : '선택한 모델로 파이프라인을 생성합니다. 상위 모델은 자동 포함됩니다.' };
   }
 
   /* 선택 모델을 의존 순서로 — 모달의 체인 표시와 대상 순서에 쓴다 */
@@ -2290,7 +1970,6 @@
     delete MART.by[id];
     BUILD.opts = null;                 // 분석의 데이터 선택 목록
     ANA.data = null;                   // 분석 자산 목록
-    if (typeof metaInvalidate === 'function') metaInvalidate();
     await boot({ keep: true });
     loadMart(id, render);
     render();
@@ -2343,8 +2022,7 @@
           border-radius:6px">
           <span class="t12 b6">해제하려면</span>
           <span class="t12 fnt" style="line-height:1.7">
-            데이터 분석 화면에서 위 분석을 삭제하거나 다른 DATA MART 로 바꿔
-            연결을 먼저 끊어 주세요. 연결이 남아 있는 동안에는 해제할 수 없습니다.</span>
+            데이터 분석 화면에서 위 분석을 삭제하거나 다른 DATA MART 로 변경해 연결을 먼저 해제해 주세요.</span>
         </div>
       </div></div>
       <div class="modal-f"><button class="btn sp" data-close>닫기</button>
@@ -2396,12 +2074,12 @@
     if (!on) {
       useBox.appendChild(el(`<span class="row g6 t12">
         <span class="fnt" style="width:96px;flex:none">데이터 분석</span>
-        <span>사용할 수 없습니다 — DATA MART 로 지정해야 분석에서 고를 수 있습니다.</span></span>`));
+        <span>사용 불가 — DATA MART 지정 후 사용할 수 있습니다.</span></span>`));
     } else {
       useBox.appendChild(el(`<span class="row g6 t12">
         <span class="fnt" style="width:96px;flex:none">데이터 분석</span>
         <span>${mt.usageKnown === false ? '확인할 수 없습니다 (분석 엔진 미응답)'
-          : n ? `사용 중 · 분석 ${n}개` : '사용 가능 · 아직 쓰는 분석이 없습니다'}</span></span>`));
+          : n ? `사용 중 · 분석 ${n}개` : '사용 가능 · 연결된 분석 없음'}</span></span>`));
       if (n) {
         useBox.appendChild(el(`<div class="row g6" style="flex-wrap:wrap;padding-left:102px">
           ${(mt.analyses || []).map(a =>
@@ -2430,8 +2108,8 @@
     } else {
       const why = mt.markBlockedReason || '';
       const btn = el(`<button class="btn pri sm"
-        title="${esc(why || '이 모델을 최종 결과로 확정하고 데이터 분석에 내보냅니다.')}">
-        ${ic14('cube')}DATA MART 지정</button>`);
+        title="${esc(why || '최종 모델로 지정하고 데이터 분석에 제공합니다.')}">
+        ${ic14('checkc')}DATA MART 지정</button>`);
       btn.onclick = () => {
         if (why) { toast(why, 'warn'); return; }
         // confirmModal 의 body 는 HTML 로 들어간다(이름만 이스케이프한다).
@@ -2439,9 +2117,9 @@
           title: 'DATA MART 지정',
           body: `<b>${esc(d.name)}</b> 을(를) DATA MART 로 지정합니다.`
               + '<span style="display:block;margin-top:8px;line-height:1.8">'
-              + '· 데이터 분석에서 이 데이터를 고를 수 있게 됩니다.<br>'
-              + '· 다른 데이터 모델의 입력으로는 쓸 수 없습니다 — 항상 최종 모델입니다.<br>'
-              + '· 카탈로그의 DATA MART 영역으로 옮겨집니다.</span>',
+              + '· 데이터 분석에서 사용할 수 있습니다.<br>'
+              + '· 다른 데이터 모델의 입력으로는 사용할 수 없습니다 — 항상 최종 모델입니다.<br>'
+              + '· 카탈로그의 DATA MART 영역으로 이동합니다.</span>',
           ok: 'DATA MART 로 지정',
         }).then(ok => { if (ok) martMark(d); });
       };
@@ -2456,11 +2134,10 @@
   /* 모델 정보 탭 — 기본 정의만 남긴 단순 화면으로 통째로 다시 그린다.
      연결 관계는 위 계보 화면, 컬럼은 + 상세 보기, SQL·품질 규칙·미리보기·
      이력은 각자의 탭이 맡는다. 여기는 요약판이 아니라 «이 모델이 무엇인지»
-     확인하고 설명을 고치는 자리다. */
+     확인하는 자리다. */
 
   function dkHeader(d) {
     const isModel = d.kind === 'model';
-    const dirty = (S.__dirty || {})[d.id];
     /* 요약 스트립(가공 단계·생성 방식·형식·품질 검사·다음 단계·DATA MART)은 뺐다.
        여섯 칸이 전부 화면 어딘가에 이미 있었다 — 앞의 셋은 「모델 정보」 의 속성
        카드가 같은 값을 그대로 갖고 있고, 품질 검사는 탭 라벨의 개수 배지가,
@@ -2468,55 +2145,27 @@
        같은 값을 두 번 그리면 둘이 어긋났을 때 어느 쪽이 맞는지 알 수 없다. */
     const box = el(`<div class="dk-head-in">
       <div class="dk-title">
-        <span class="swatch" style="background:${grpColor(d)};width:9px;height:9px"></span>
+        <span class="swatch" style="background:${grpColor(d)}"></span>
         <h2 class="dk-name">${esc(d.name)}</h2>
-        ${grpTag(d, 'flex:none')}
-        ${d.isMart && d.semanticDefined ? `<button class="tag" id="dkSemantic"
-          title="메타 관리에서 시멘틱 정의를 엽니다.">${ic14('book')}시멘틱 정의됨</button>` : ''}
-        <button class="dk-phys" id="dkCopy" title="저장 위치를 복사합니다.">
-          <span class="mono">${esc(d.phys)}</span>${ic14('doc', 'fnt')}</button>
+        <span class="dk-grp" style="color:${grpColor(d)}">${esc(grpOf(d))}</span>
+        <button class="dk-phys" id="dkCopy" title="저장 위치 복사">
+          <span class="mono">${esc(fullPhys(d))}</span>${ic14('doc', 'fnt')}</button>
         <span class="dk-title-act" id="dkAct"></span>
       </div>
       <div class="dk-desc" id="dkDescBox"></div></div>`);
 
-    /* 설명 — 모델은 여기서 바로 고친다(저장 안 된 변경은 점으로 표시).
-       원천은 우리가 쓰는 값이 아니라 읽어 온 값이라 읽기 전용이다. */
-    const db = $('#dkDescBox', box);
-    if ($('#dkSemantic', box)) $('#dkSemantic', box).onclick = () => {
-      S.metadataModel = d.id; go('metadata');
-    };
-    if (isModel) {
-      /* 디자인의 설명은 입력 상자가 아니라 그냥 문단이다. 그런데 이 앱에서는
-         고칠 수 있어야 하므로, **평소에는 문단으로 보이고 누르면 고쳐지는** 칸으로
-         만든다 — 테두리·바탕 없이 문단과 같은 서체·색으로 두고, 마우스를 올리면
-         옅은 바탕으로 «여기 고칠 수 있다» 를 알리고, 초점이 오면 그때 입력칸이 된다.
-         textarea 를 쓰는 이유는 contenteditable 이 붙여넣기에 서식을 끌고 들어와서다.
-         높이는 내용에 맞춰 늘린다 — 고정 높이면 결국 상자로 보인다. */
-      const ta = el(`<textarea class="dk-desc-in" id="dkDesc" rows="1"
-        placeholder="이 모델이 무엇인지 한 줄로 적어 두면 다음 사람이 찾습니다."
-        >${esc((dirty || {}).desc ?? (d.desc || ''))}</textarea>`);
-      const fit = () => { ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px'; };
-      ta.oninput = (ev) => {
-        const v = ev.target.value;
-        if (v === (d.desc || '')) { if (S.__dirty) delete S.__dirty[d.id]; }
-        else { S.__dirty = S.__dirty || {}; S.__dirty[d.id] = { desc: v }; }
-        linMarkDirtyUI(d.id);
-        const dot = $('#dkDirty', box);
-        if (dot) dot.style.display = (S.__dirty || {})[d.id] ? '' : 'none';
-        fit();
-      };
-      db.appendChild(ta);
-      db.appendChild(el(`<span class="dk-dirty" id="dkDirty"
-        style="${dirty ? '' : 'display:none'}">● 저장 안 됨</span>`));
-      /* 붙은 뒤라야 scrollHeight 를 잰다 — 떨어져 있으면 0 이다. */
-      setTimeout(fit, 0);
-    } else {
-      db.appendChild(el(`<p class="dk-desc-ro">${esc(d.desc || '설명이 없습니다.')}</p>`));
+    /* 설명 — 보기만 한다. 모델의 뜻(설명·지표)을 적는 곳은 메타 관리 하나다(b58). */
+    const db = $('#dkDescBox', box), desc = isModel ? metaDesc(d) : { text: d.desc };
+    const wait = isModel && !d.desc && !META.graph;
+    db.appendChild(el(`<p class="dk-desc-ro" title="${esc(desc.text || '')}">${esc(desc.text || (wait ? '설명을 불러오는 중…' : isModel && META.graph.error ? '설명을 불러오지 못했습니다.' : '설명이 없습니다.'))}</p>`));
+    if (desc.draft) db.appendChild(el('<span class="bdg wait" title="승인 전 설명">승인 대기</span>'));
+    if (isModel && R().canModel && META.graph && !META.graph.error) {
+      db.appendChild(qBtn('설명 편집', 'ghost', () => metaOpenDesc(d), { size: 'sm', icon: 'pen', title: '메타 관리에서 편집' }));
     }
 
     /* 저장 위치 복사 — 쿼리 창에 붙여 넣으려고 매번 손으로 옮겨 적던 값이다. */
     $('#dkCopy', box).onclick = () => {
-      navigator.clipboard.writeText(d.phys)
+      navigator.clipboard.writeText(fullPhys(d))
         .then(() => toast('저장 위치를 복사했습니다.'))
         .catch(() => toast('복사하지 못했습니다.', 'err'));
     };
@@ -2533,12 +2182,53 @@
     return box;
   }
 
+  /* 이 모델에 연결된 지표 — 게시된 시맨틱 정의(META, b58)에서 읽는 컬럼으로 찾는다.
+     SOURCE 는 지표가 읽는 컬럼의 원천(upstream)으로 찾는다. COUNT(*) 처럼 읽는 컬럼이
+     없는 지표는 그 지표가 놓인 테이블로 찾는다. 고치는 곳은 메타 관리 하나다. */
+  function dkMetrics(d) {
+    const g = META.graph;
+    const card = el(`<section class="dk-card dk-sql"><div class="dk-card-h"><span>지표</span><span class="t12 mut"></span></div></section>`);
+    const say = (html) => { card.appendChild(el(`<div class="dk-m-none">${html}</div>`)); return card; };
+    if (!g) return say('지표 정의를 불러오는 중…');
+    if (g.error) {
+      say(`지표 정의를 불러오지 못했습니다. ${esc(g.error)}`);
+      card.lastChild.appendChild(qBtn('다시 시도', 'secondary', () => metaReload(true), { icon: 'rot' }));
+      return card;
+    }
+    if (!g.configured) return say('지표 정의 서버가 연결되지 않았습니다.');
+    const pre = d.phys + '.';
+    const groups = [...g.datasets, { name: '(모델 지표)', metrics: g.modelMetrics || [] }].map(ds => {
+      const near = ds.source === d.id ? 2 : ((byId(ds.source) || {}).up || []).includes(d.id) ? 1 : 0;   // 2 이 모델 · 1 이 원천으로 만든 모델
+      return { ds, near, ms: ds.metrics.map(m => [m, (m.columns || []).flatMap(c => [c.column, ...(c.upstream || [])])
+        .filter(c => c.startsWith(pre)).map(c => c.slice(pre.length))])
+        .filter(([m, cols]) => cols.length || (near && !(m.columns || []).length)) };
+    }).filter(x => x.ms.length).sort((x, y) => y.near - x.near);
+    const n = groups.reduce((s, x) => s + x.ms.length, 0);
+    if (!n) return say('연결된 지표가 없습니다.');
+    $('.mut', card).textContent = `연결된 지표 ${n}개`;
+    groups.forEach(({ ds, near, ms }, i) => {
+      const box = el(`<details class="dk-mg" ${i === 0 ? 'open' : ''}><summary>${ic14('chev')}<b class="mono">${esc(ds.name)}</b>
+        <span>${['조인 지표', '하위 모델 지표', '모델 지표'][near]} ${ms.length}개</span></summary></details>`);
+      ms.forEach(([m, cols]) => {
+        const row = el(`<div class="dk-m"><div class="row g8"><button class="mono trunc" title="메타 관리에서 열기">${esc(m.name)}</button>${metaStatus(m.status)}</div>
+          <p>${esc(m.description || '설명이 없습니다.')}</p>
+          <pre>${esc(m.expression || '')}</pre>
+          <span class="t12 mut">${cols.length ? `참조 컬럼 <span class="mono">${[...new Set(cols)].map(esc).join(', ')}</span>` : '행 수 집계'}</span></div>`);
+        $('button', row).onclick = () => metaPick(m.ref);
+        box.appendChild(row);
+      });
+      card.appendChild(box);
+    });
+    return card;
+  }
+
   function dockView() {
 
-    if (S.dockTab === 'sql') S.dockTab = 'info';          // SQL 탭 → 모델 정보 안의 카드
+    if (S.dockTab === 'sql') S.dockTab = 'def';           // SQL 은 정의 탭에 지표와 함께 있다
     if (!DOCK_TABS_51.some(([k]) => k === S.dockTab)) S.dockTab = 'info';
     const dt = S.dockTab;
     const d = S.sel && byId(S.sel);
+    if (!d) return el(`<div class="dock none"><div class="empty">${ic('cube')}<span>관계도에서 모델을 선택해 주세요.</span></div></div>`);
 
     /* 저장된 높이가 지금 화면보다 크면 위쪽 계보 캔버스가 0 이 된다 */
     const dh = Math.min(S.dockH, dockMaxH());
@@ -2548,87 +2238,73 @@
       ${S.dockMin ? '' : '<div class="grip-h" id="gripH" title="높이 조절"></div>'}
       <div class="dock-scroll">
         <div class="dk-head" id="dkHead"></div>
-        <div class="dock-h">${DOCK_TABS_51.map(([k, l]) =>
-          `<button class="tab ${dt === k ? 'on' : ''}" data-dt="${k}" style="height:40px">${l}${
-            k === 'quality' && d ? `<span class="tab-c">${rulesOf(d.id).length}</span>` : ''}</button>`).join('')}
+        <div class="dock-h pl-tabrow"><div class="pl-tabs">${DOCK_TABS_51.map(([k, l]) =>
+          `<button class="pl-tab ${dt === k ? 'on' : ''}" ${dt === k ? 'aria-current="true"' : ''} data-dt="${k}">${l}${
+            k === 'quality' ? ` ${rulesOf(d.id).length}` : ''}</button>`).join('')}</div>
           <button class="iconbtn sp" id="dockTgl" title="${S.dockMin ? '펼치기' : '접기'}">${ic14(S.dockMin ? 'chev' : 'chevd')}</button></div>
         <div class="dock-b" id="dockB"></div>
       </div></div>`);
     const b = $('#dockB', w);
     const head = $('#dkHead', w);
-    if (d) head.appendChild(dkHeader(d)); else head.remove();
+    head.appendChild(dkHeader(d));
 
-    if (!d) {
-      b.appendChild(el(`<div class="empty">${ic('model')}<span>관계도에서 모델을 선택해 주세요.</span></div>`));
+    if (dt === 'info') {
 
-    } else if (dt === 'info') {
-
-      const mat = d.mat === '—' ? '외부에서 들어오는 원천 데이터'
+      const mat = d.mat === '—' ? '외부 원천 데이터'
         : d.mat === 'Incremental' ? '변경분만 반영'
         : d.mat === 'View' ? '조회할 때 계산' : '전체 다시 생성';
       const pipes = PIPES.filter(pp => pp.__flow
         && ((pp.__flow.order || []).includes(d.id) || (pp.__flow.inputs || []).includes(d.id)));
-      const isModel = d.kind === 'model';
-      const dirty = (S.__dirty || {})[d.id];
-
-      /* 왼쪽은 «무엇인가»(속성·파이프라인), 오른쪽은 «어떻게 만드는가»(SQL).
-         SQL 이 별도 탭이던 것을 여기로 들여, 정의를 한 화면에서 읽게 한다.
-         (여기서 overflow 를 다시 잡지 않는다 — 스크롤은 .dock-scroll 한 겹이다.) */
-      const a = d.sql ? sqlAudit(d.sql) : null;
       const box = el(`<div class="dk-info">
-        <div class="dk-col">
-          <section class="dk-card">
-            <div class="dk-card-h">속성</div>
-            <div class="dk-kv">
-              <div><span>저장 위치</span><b class="mono">${esc(d.phys)}</b></div>
-              <div><span>가공 단계</span><b>${esc(d.layer)}</b></div>
-              <div><span>생성 방식</span><b>${mat}</b></div>
-              <div><span>형식</span><b>${esc(d.mat === '—' ? 'Table' : d.mat)}</b></div>
-            </div>
+          <section class="pl-kv">
+            <div class="pl-kv-h">속성</div>
+            ${[['저장 위치', `<span class="mono t12">${esc(fullPhys(d))}</span>`], ['가공 단계', esc(d.layer)],
+               ['생성 방식', mat + (d.mat === '—' ? '' : ` (${esc(d.mat.toLowerCase())})`)], ['컬럼', `${d.cols.length}개`]]
+              .map(([k, v]) => `<div class="pl-kv-r"><span class="pl-kv-k">${k}</span><span class="pl-kv-v">${v}</span></div>`).join('')}
           </section>
           <section class="dk-card">
             <div class="dk-card-h">사용 파이프라인</div>
             ${pipes.length ? pipes.map(pp => `
-              <div class="dk-pipe">
-                ${ic14('pipe', 'fnt')}
-                <span class="col f1" style="min-width:0;gap:1px">
-                  <span class="t13 trunc">${esc(pp.name)}</span>
-                  <span class="t11 fnt">${(pp.__flow.order || []).includes(d.id) ? '적재 단계에서 사용' : '조회 전용으로 사용'}</span>
-                </span>
-                <button class="lnk" data-dkp="${esc(pp.id)}" style="flex:none">열기</button>
-              </div>`).join('')
-              : '<div class="dk-pipe"><span class="t12 fnt">이 모델을 만드는 파이프라인이 아직 없습니다.</span></div>'}
+              <button class="dk-pipe" data-dkp="${esc(pp.id)}" title="파이프라인 열기">
+                ${ic('flow', 'fnt')}<span class="f1 trunc">${esc(pp.name)}</span>
+                ${(pp.__flow.order || []).includes(d.id) ? '' : '<span class="pl-rel" title="조회 전용으로 사용하는 파이프라인입니다.">읽기</span>'}
+                ${ic14('chev')}</button>`).join('')
+              : '<div class="dk-pipe"><span class="t12 fnt">연결된 파이프라인이 없습니다.</span></div>'}
           </section>
-        </div>
+      </div>`);
+      $$('[data-dkp]', box).forEach(x => x.onclick = () => {
+        openPipeTab(x.dataset.dkp); go('pipeline');
+      });
+      b.appendChild(box);
+
+    } else if (dt === 'def') {
+      /* 왼쪽은 «이 테이블을 어떻게 만드는가»(SQL), 오른쪽은 «이 테이블로 무엇을 세는가»(지표).
+         (여기서 overflow 를 다시 잡지 않는다 — 스크롤은 .dock-scroll 한 겹이다.) */
+      const a = d.sql ? sqlAudit(d.sql) : null;
+      const box = el(`<div class="dk-def">
         <section class="dk-card dk-sql">
           <div class="dk-card-h">
             <span>SQL</span>
-            <span class="t11 fnt">${a ? `문장 ${a.stmts}개 · CTE ${a.cte}개 · 출력 테이블 1개`
-                                     : '수집 적재 · SQL 정의 없음'}</span>
-            ${d.sql ? `<span class="sp row g4">
-              <button class="btn sm gho" id="dkSqlCopy">복사</button>
-              <button class="btn sm" id="dkSqlChk">검사</button>
-              <button class="btn sm" id="dkSqlEdit">편집</button></span>` : ''}
+            <span class="mono t12 mut trunc" title="${a ? `문장 ${a.stmts}개 · CTE ${a.cte}개` : ''}">${esc(d.__path || '')}</span>
+            ${d.sql ? `<span class="sp row g8">
+              <button class="wc-btn wc-btn--ghost wc-btn--sm" id="dkSqlCopy">복사</button>
+              <button class="wc-btn wc-btn--secondary wc-btn--sm" id="dkSqlChk">검사</button>
+              <button class="wc-btn wc-btn--secondary wc-btn--sm" id="dkSqlEdit">편집</button></span>` : ''}
           </div>
           ${d.sql ? `<pre class="dk-sql-b">${esc(d.sql)}</pre>`
                   : `<div class="empty" style="padding:32px">${ic('db')}
                        <span class="empty-t">원천 데이터는 SQL 정의가 없습니다.</span>
-                       <span>수집이 적재한 테이블을 그대로 읽습니다.</span></div>`}
+                       <span>수집된 테이블을 그대로 사용합니다.</span></div>`}
         </section>
       </div>`);
-
       if (d.sql) {
         $('#dkSqlCopy', box).onclick = () => navigator.clipboard.writeText(d.sql)
           .then(() => toast('SQL 을 복사했습니다.')).catch(() => toast('복사하지 못했습니다.', 'err'));
         $('#dkSqlEdit', box).onclick = () => sqlModal({ id: d.id, ref: d });
         $('#dkSqlChk', box).onclick = () => checkSql({ id: d.id, ref: d });
       }
-      $$('[data-dkp]', box).forEach(x => x.onclick = () => {
-        openPipeTab(x.dataset.dkp); go('pipeline');
-      });
+      box.appendChild(dkMetrics(d));
       b.appendChild(box);
-
-
 
     } else if (dt === 'quality') {
       /* 규칙을 표로 세운다 — 규칙 · 대상 컬럼 · 수준 · 최근 결과 · 사용.
@@ -2636,43 +2312,30 @@
          안 됐다. 같은 항목을 세로로 훑을 수 있어야 «어느 컬럼에 무슨 규칙이
          걸려 있나» 를 한눈에 본다. */
       const rs = rulesOf(d.id);
-      const box = el(`<div class="dk-rules">
-        <div class="dk-rules-h">
-          <span class="t15 b6">검사 규칙 ${rs.length}개</span>
-          <span class="t12 fnt">여기서 만든 규칙은 데이터 품질 메뉴에도 함께 나타납니다.</span>
-          <button class="btn sm sp" id="dkAddQ">${ic14('plus')}규칙 추가</button>
-        </div>
-        <div class="tbl dk-rules-t" style="--cols:minmax(0,1.3fr) minmax(0,1fr) 76px 108px 52px">
-          <div class="th"><span>규칙</span><span>대상 컬럼</span><span>수준</span>
-            <span>최근 결과</span><span class="rt">사용</span></div>
-        </div></div>`);
-      const t = $('.dk-rules-t', box);
-
-      if (!rs.length) {
-        t.appendChild(el(`<div class="empty" style="padding:36px">${ic('shield')}
-          <span class="empty-t">아직 규칙이 없습니다.</span>
-          <span>필수값·중복처럼 이 데이터가 지켜야 할 조건을 걸어 둘 수 있습니다.</span></div>`));
-      }
+      const box = el('<div class="dk-pane"></div>');
+      const t = qTable([{ label: '규칙' }, { label: '유형', w: 180 }, { label: '컬럼', w: 200 },
+        { label: '수준', w: 90 }, { label: '최근 결과', w: 130 }, { label: '사용', w: 90 }], 'compact', true);
+      if (!rs.length) qEmpty(t, '등록된 품질 규칙이 없습니다.');
       rs.forEach(q => {
-        const sev = q.sev === 'error';
         /* 꺼 둔 규칙은 «통과» 가 아니라 «검사하지 않음» 이다. 지난 결과를 그대로
            두면 지금도 지켜지고 있다는 뜻으로 읽힌다. */
-        const res = !q.active ? { t: '미검사', c: 'var(--faint)', i: 'minus' }
-          : q.status === 'ok' ? { t: '통과', c: 'var(--ok)', i: 'checkc' }
-          : q.status === 'warn' ? { t: '주의', c: 'var(--warn)', i: 'alert' }
-          : { t: '실패', c: 'var(--err)', i: 'xc' };
-        const row = el(`<div class="tr">
-          <span class="c2">
-            <span class="t13 b6 trunc">${esc(q.name)}</span>
-            <span class="t11 fnt mono trunc">${esc((QTYPES[q.type] || {}).dbt || q.type)}</span></span>
-          <span class="mono t12 trunc" title="${esc(q.cond || '')}">${esc(q.col || '—')}</span>
-          <span><span class="bdg ${sev ? 'err' : 'warn'}">${sev ? '오류' : '주의'}</span></span>
-          <span class="row g4 t12" style="color:${res.c}">${ic14(res.i)}${res.t}</span>
-          <span class="rt"><span class="tgl ${q.active ? 'on' : ''}" data-tg="${esc(q.id)}"><i></i></span></span>
-        </div>`);
+        const [cls, res] = !q.active ? ['', '미검사'] : q.status === 'ok' ? ['ok', '통과']
+          : q.status === 'warn' ? ['warn', '주의'] : ['err', '실패'];
+        const row = el(`<tr style="cursor:pointer" title="${esc(q.cond || '')}">
+          <td><b>${esc(q.name)}</b></td>
+          <td class="w-text-2">${esc((QTYPES[q.type] || {}).dbt || q.type)}</td>
+          <td class="mono t12">${esc(q.col || '—')}</td>
+          <td>${q.sev === 'error' ? '오류' : '주의'}</td>
+          <td><span class="bdg ${cls}"><span class="dt"></span>${res}</span></td>
+          <td><button class="wc-toggle wc-toggle--sm ${q.active ? 'wc-toggle--on' : ''}" data-tg="${esc(q.id)}"
+            role="switch" aria-checked="${!!q.active}" aria-label="${esc(q.name)} 사용"
+            title="${q.active ? '사용 중 (클릭하여 중지)' : '중지됨 (클릭하여 사용)'}">
+            <span class="wc-toggle__track"><span class="wc-toggle__knob"></span></span></button></td></tr>`);
         row.onclick = (ev) => { if (ev.target.closest('[data-tg]')) return; go('quality', q.id); };
-        t.appendChild(row);
+        qBody(t).appendChild(row);
       });
+      box.appendChild(t);
+      box.appendChild(el(`<div><button class="wc-btn wc-btn--secondary wc-btn--md" id="dkAddQ">${ic14('plus')}<span>규칙 추가</span></button></div>`));
       $('#dkAddQ', box).onclick = () => ruleModal(null, d.id);
       wireToggles(box);          // 토글을 실서버 호출로 연결한다
       b.appendChild(box);
@@ -2682,24 +2345,23 @@
         b.appendChild(el(`<div class="empty">${ic('db')}<span class="empty-t">미리보기를 불러오지 못했습니다.</span>
           <span>${esc(d.__prevError)}</span></div>`));
       } else if (!d.__prevLoaded) {
-        b.appendChild(el(`<div class="empty">${ic('clock')}<span class="empty-t">데이터를 읽는 중입니다…</span>
-          <span>웨어하우스 조회라 15초쯤 걸립니다.</span></div>`));
+        b.appendChild(el(`<div class="empty">${ic('clock')}<span class="empty-t">데이터 조회 중…</span>
+          <span>약 15초 소요됩니다.</span></div>`));
         loadPreview(d, () => { if (S.dockTab === 'preview') render(); });
       } else if (!d.prev.length) {
         b.appendChild(el(`<div class="empty">${ic('db')}<span class="empty-t">표시할 행이 없습니다.</span></div>`));
       } else {
         /* 표 위에 «무엇을 몇 줄 보고 있는지» 를 먼저 말한다. 표만 있으면 이것이
            전체인지 상위 몇 줄인지 알 수 없어, 없는 값을 없다고 오해한다. */
-        const box = el(`<div class="dk-prev">
-          <div class="dk-prev-h">
-            <span class="t15 b6">상위 ${d.prev.length}행</span>
-            <span class="t12 fnt">컬럼 ${d.cols.length}개 · 웨어하우스에서 직접 읽은 값입니다.</span>
-            <button class="btn sm gho sp" id="dkPrevRe">${ic14('rot')}새로 조회</button>
+        const box = el(`<div class="dk-card">
+          <div class="dk-card-h">상위 ${d.prev.length}줄
+            <span class="t13 mut" style="font-weight:400">${/^[\d,]+$/.test(d.rows) ? `전체 ${esc(d.rows)}줄 · ` : ''}컬럼 ${d.cols.length}개</span>
+            <button class="wc-btn wc-btn--ghost wc-btn--sm sp" id="dkPrevRe">${ic14('rot')}<span>새로 조회</span></button>
           </div></div>`);
-        const t = el(`<div class="tbl" style="--cols:${d.cols.map(() => 'minmax(110px,1fr)').join(' ')};border:1px solid var(--line);border-radius:var(--r-m);overflow:hidden"></div>`);
-        t.appendChild(el(`<div class="th">${d.cols.map(c => `<span>${esc(c[1])}</span>`).join('')}</div>`));
-        d.prev.forEach(row => t.appendChild(el(`<div class="tr static" style="min-height:36px">${
-          row.map(v => `<span class="mono t12 trunc">${esc(v)}</span>`).join('')}</div>`)));
+        const t = qTable(d.cols.map(c => ({ label: c[1] })), 'compact');
+        t.classList.add('dk-prev');
+        d.prev.forEach(row => qBody(t).appendChild(el(`<tr>${
+          row.map(v => `<td class="mono t12" title="${esc(v)}">${esc(v)}</td>`).join('')}</tr>`)));
         box.appendChild(t);
         $('#dkPrevRe', box).onclick = () => {
           d.__prevLoaded = false; d.__prevError = null; render();
@@ -2745,9 +2407,8 @@
 
     $$('[data-dt]', w).forEach(x => x.onclick = () => {
       S.dockTab = x.dataset.dt; S.dockMin = false;
-      // SQL·품질은 본문이 길다 — 접힌 높이로 열면 안 보이는 것과 같다
-      /* 모델 정보(SQL 카드)·품질 규칙은 본문이 길다 — 접힌 높이로 열면 안 보이는 것과 같다 */
-      if ((S.dockTab === 'info' || S.dockTab === 'quality') && (S.dockH || 0) < 340) S.dockH = dockDefH();
+      /* 모델 정보·정의·품질 규칙은 본문이 길다 — 접힌 높이로 열면 안 보이는 것과 같다 */
+      if (['info', 'def', 'quality'].includes(S.dockTab) && (S.dockH || 0) < 340) S.dockH = dockDefH();
       render();
     });
     $('#dockTgl', w).onclick = () => { S.dockMin = !S.dockMin; render(); };
@@ -2756,37 +2417,18 @@
 
 
 
-  S.__dirty = S.__dirty || {};
-
-  function linMarkDirtyUI(id) {
-    const dirty = !!S.__dirty[id] && id === S.sel;
-    const sb = $('#mSaveAll');
-    if (sb) {
-      sb.disabled = !dirty;
-      sb.title = dirty ? '변경한 내용을 저장합니다. 저장하면 변경 이력이 자동 기록됩니다.'
-                       : '변경사항이 없습니다.';
-    }
-    const t = $('.dock-h [data-dt="info"]');
-    if (t) t.classList.toggle('dirty', !!S.__dirty[id]);
-    const nm = $(`.lin-node[data-lid="${CSS.escape(id)}"] .lin-n`);
-    if (nm) nm.classList.toggle('dirty', !!S.__dirty[id]);
-  }
-
-
-
-
   async function deletePipeline(pp) {
     const deps = PIPES.filter(x => x.id !== pp.id && x.upstreamId === pp.id);
     const ok = await confirmModal({
       title: '파이프라인 삭제', tone: 'warn', danger: true, ok: '삭제',
-      body: `${esc(pp.name)} 파이프라인을 삭제합니다. 데이터 모델과 적재된 데이터는 남습니다.`
-        + (deps.length ? `<br>후행 <b>${deps.map(x => esc(x.name)).join(' · ')}</b> 은(는) 독립 실행으로 전환됩니다.` : ''),
+      body: `${esc(pp.name)} 파이프라인을 삭제합니다. 데이터 모델과 적재된 데이터는 유지됩니다.`
+        + (deps.length ? `<br>후속 <b>${deps.map(x => esc(x.name)).join(' · ')}</b> 은(는) 독립 실행으로 전환됩니다.` : ''),
     });
     if (!ok) return;
     try {
       const res2 = await api('/pipelines/' + enc(pp.id), { method: 'DELETE' });
       closePipeTab(pp.id);
-      PF.data = null; S.pdagSel = null;
+      PF.data = null;
       toast(`${pp.name} 파이프라인을 삭제했습니다.`
         + ((res2.detached || []).length ? ` — ${res2.detached.join(' · ')} 은(는) 독립 실행으로 전환.` : ''));
       await boot({ keep: true });
@@ -2800,7 +2442,7 @@
       const w = base(pp, r);
       if (!R().canPipeEdit || $('#pcDel', w)) return w;
       const foot = $('#pcOk', w) && $('#pcOk', w).parentElement;
-      const b = el(`<button class="btn dngr" id="pcDel" title="파이프라인을 삭제합니다. 모델과 데이터는 남습니다.">${ic14('x')}삭제</button>`);
+      const b = el(`<button class="btn dngr" id="pcDel" title="파이프라인을 삭제합니다. 모델과 데이터는 유지됩니다.">${ic14('x')}삭제</button>`);
       b.onclick = () => deletePipeline(pp);
       if (foot) foot.insertBefore(b, $('#pcOk', w).nextSibling);
       else w.appendChild(b);
@@ -2938,12 +2580,11 @@
     if (st === 'err') {
       body.appendChild(el(`<div class="note err">${ic14('alert')}<span>
         마지막 실행이 <b>실패</b>했습니다${j.lastRun && j.lastRun.start ? ` (${esc(shortTime(j.lastRun.start))})` : ''}.
-        아래 이력에서 실행을 눌러 로그를 확인하세요.</span></div>`));
+        아래 이력에서 실행을 클릭해 로그를 확인하세요.</span></div>`));
     }
 
     const hist = el(`<div class="card">
-      <div class="card-h"><span class="card-t">실행 이력</span>
-        <span class="t11 fnt sp">실행을 누르면 로그가 열립니다</span></div>
+      <div class="card-h"><span class="card-t">실행 이력</span></div>
       <div class="card-b" id="itHist"><div class="t12 fnt">불러오는 중…</div></div></div>`);
     body.appendChild(hist);
 
@@ -2970,13 +2611,13 @@
 
     if (j.kind === 'file') {
       $('#itHist', hist).innerHTML =
-        '<div class="t12 fnt">파일 수집은 파일을 올릴 때 그 자리에서 적재합니다. 예약 실행 이력이 없습니다.</div>';
+        '<div class="t12 fnt">파일 커넥터는 업로드 시 적재되며 예약 실행 이력이 없습니다.</div>';
     } else {
       api(`/ingest/jobs/${enc(j.id)}/runs?limit=20`).then(r2 => {
         const host = $('#itHist', hist);
         if (!host) return;
         const items = r2.items || [];
-        if (!items.length) { host.innerHTML = '<div class="t12 fnt">아직 실행한 적이 없습니다.</div>'; return; }
+        if (!items.length) { host.innerHTML = '<div class="t12 fnt">실행 이력이 없습니다.</div>'; return; }
         host.innerHTML = `<div class="tbl" style="--cols:1fr 92px 150px 96px">
           <div class="th"><span>실행</span><span>상태</span><span>시작</span><span>소요</span></div>
           ${items.map(x => `<div class="tr" data-run="${esc(x.runId || '')}">
@@ -3040,7 +2681,7 @@
   function ingSideRow(j) {
     const st = runState(j.lastRun);
     const nx = nextRunLabel(j.nextRun);
-    const sched = j.kind === 'file' ? '파일 올리기'
+    const sched = j.kind === 'file' ? '파일 업로드'
       : j.paused ? '예약 꺼짐' : (nx || j.freq || '수동 실행');
     const row = el(`<div class="lp ${j.id === S.openPipe ? 'on' : ''}" data-plp="${esc(j.id)}"
         style="${failEdge(st === 'err')}"
@@ -3079,7 +2720,7 @@
       : nx ? nx : (TRIG_LABEL[pp.trigger] || pp.freq || '수동 실행');
     // pp.last 는 «아직 실행 전» 같은 문구가 들어오기도 한다. 그대로 «최근» 을
     // 붙이면 «최근 아직 실행 전» 이 되므로 실행한 적 없는 경우를 따로 본다.
-    const ran = pp.last && !['아직 실행 전', '—', '-'].includes(pp.last);
+    const ran = pp.last && !['실행 전', '—', '-'].includes(pp.last);
     const last = ran ? `최근 ${pp.last}${pp.dur && pp.dur !== '—' ? ' · ' + pp.dur : ''}` : '실행 이력 없음';
     const row = el(`<div class="lp ${pp.id === S.openPipe ? 'on' : ''}" data-plp="${esc(pp.id)}"
         style="${failEdge(pp.status === 'err')}"
@@ -3160,12 +2801,12 @@
     const box = el(`<div class="f1 col" style="min-height:0;overflow:auto;background:var(--panel-bg)">
       <div style="padding:18px 20px"><div class="card">
         <div class="empty" style="padding:40px 24px;gap:12px">${ic('pipe')}
-          <span class="empty-t">아직 생성된 데이터 파이프라인이 없습니다.</span>
+          <span class="empty-t">생성된 데이터 파이프라인이 없습니다.</span>
           <span class="t12 fnt" style="text-align:center;line-height:1.8">
             데이터 파이프라인에서는 데이터 모델의 실행 일정과 실행 상태를 관리합니다.<br>
             모델 간 실행 순서는 정의된 데이터 흐름에 따라 자동으로 결정됩니다.</span>
           <span class="t12 fnt" style="text-align:center;line-height:1.8">
-            데이터 모델 화면에서 실행할 모델을 선택한 뒤 파이프라인 생성을 눌러 시작하세요.</span>
+            데이터 모델 화면에서 실행할 모델을 선택한 뒤 파이프라인을 생성하세요.</span>
           <button class="btn pri" id="peGo" style="margin-top:4px">${ic14('model')}데이터 모델로 이동</button>
         </div></div></div></div>`);
     $('#peGo', box).onclick = () => go('modeling');
@@ -3176,10 +2817,9 @@
     if (!PIPES.length && !ING.length) {
       const p0 = el('<div class="page"></div>');
       p0.appendChild(el(`<div class="card"><div class="empty" style="padding:44px 20px;gap:10px">${ic('pipe')}
-        <span class="empty-t">아직 실행할 것이 없습니다.</span>
+        <span class="empty-t">실행 대상이 없습니다.</span>
         <span class="t12 fnt" style="text-align:center;line-height:1.8">
-          데이터 수집에서 수집기를 만들고, 데이터 모델에서 모델을 정의하면<br>
-          여기서 실행 일정과 상태를 관리합니다.</span></div></div>`));
+          커넥터 또는 데이터 모델을 등록하면 실행 일정과 상태를 관리할 수 있습니다.</span></div></div>`));
       return p0;
     }
 
@@ -3234,7 +2874,7 @@
     S.pipeView = 'flow';
     center.appendChild(el(`<div class="mod-bar">
       <span class="row g8" id="pdHead" style="padding-left:14px;min-width:0;flex:1 1 auto;overflow:hidden;cursor:context-menu"
-        title="${esc(pp.freq)} · 최근 실행 ${esc(pp.last)} (${esc(pp.dur)}) — 우클릭하면 설정 메뉴가 열립니다">
+        title="${esc(pp.freq)} · 최근 실행 ${esc(pp.last)} (${esc(pp.dur)}) — 우클릭: 설정 메뉴">
         ${/* 파이프라인 이름은 두지 않는다 — 바로 위 탭이 같은 이름을 이미 말한다.
              남는 것은 «지금 어떤 상태이고 언제 돌았는가» 로, 탭이 말하지 않는 값이다. */ ''}
         ${pipeBadge(pp.status)}
@@ -3271,7 +2911,7 @@
   S.openIng = S.openIng || 'list';        // 'list' | 작업 id
   S.ingSideOpen = S.ingSideOpen !== false;
 
-  const ING_KIND = { api: 'API 연동', file: '파일 올리기' };
+  const ING_KIND = { api: 'API 연동', file: '파일 업로드' };
   const ING_MODE = { append: '증분 적재', overwrite: '전체 적재' };
 
 
@@ -3294,7 +2934,7 @@
   }
 
   function ingSub(j) {
-    if (j.kind === 'file') return '파일 올릴 때 적재';
+    if (j.kind === 'file') return '업로드 시 적재';
     if (j.paused) return '예약 꺼짐';
     return nextRunLabel(j.nextRun) || j.freq || '수동 실행';
   }
@@ -3304,7 +2944,7 @@
   /* api() 는 Content-Type 을 JSON 으로 고정한다. multipart 는 브라우저가
      경계 문자열까지 붙여야 해서 헤더를 아예 주면 안 된다. */
   async function apiForm(path, form, signal) {
-    const res = await fetch(BASE + path, { method: 'POST', body: form, signal });
+    const res = await fetch(BASE + path, { method: 'POST', body: form, signal, headers: CATALOG ? { 'X-Catalog': CATALOG } : {} });
     const text = await res.text();
     let body = null;
     try { body = text ? JSON.parse(text) : null; } catch (e) { body = text; }
@@ -3378,7 +3018,7 @@
         ${list.length ? '<div class="t11 fnt">실행 예정 순</div>' : ''}
         <div class="f1 col g4" style="overflow:auto;padding:0 8px 8px" id="igList"></div>
         ${list.length ? `<div style="padding:8px 12px 12px;border-top:1px solid var(--line-2)">
-          <button class="btn pri" id="igNew" style="width:100%;justify-content:center">${ic14('plus')}수집 만들기</button></div>` : ''}
+          <button class="btn pri" id="igNew" style="width:100%;justify-content:center">${ic14('plus')}수집 생성</button></div>` : ''}
       </div></aside>`);
     $('#igTgl', aside).onclick = () => { S.ingSideOpen = !S.ingSideOpen; render(); };
     if (!open) return aside;
@@ -3429,12 +3069,11 @@
     if (!ING.length) {
       body.appendChild(el(`<div class="card" style="align-items:center;padding:44px 20px;gap:12px">
         <span style="color:var(--faint)">${ic('down')}</span>
-        <div class="t13 b6">아직 수집 작업이 없습니다.</div>
+        <div class="t13 b6">수집 작업이 없습니다.</div>
         <div class="t12 fnt" style="text-align:center;line-height:1.6">
-          외부 데이터 소스에 연결해 수집기를 만들면, 적재된 데이터가 <b>SOURCE</b> 가 됩니다.<br>
-          그 SOURCE 를 입력으로 데이터 모델을 만드는 것이 다음 단계입니다.<br>
-          수집은 가공하지 않습니다 — 원본 그대로 넣고, 정제는 데이터 모델이 맡습니다.</div>
-        <button class="btn pri" id="igNew2" style="margin-top:6px">${ic14('plus')}수집 만들기</button>
+          적재한 테이블은 <b>SOURCE</b> 로 등록되며 데이터 모델의 입력으로 사용합니다.<br>
+          원본 그대로 적재하며, 정제는 데이터 모델에서 처리합니다.</div>
+        <button class="btn pri" id="igNew2" style="margin-top:6px">${ic14('plus')}수집 생성</button>
       </div>`));
       $('#igNew2', body).onclick = () => ingestModal(null);
       return wrap;
@@ -3474,7 +3113,7 @@
         const fd = new FormData(); fd.append('file', f);
         const r = await apiForm(`/ingest/jobs/${enc(j.id)}/upload`, fd);
         toast(r.rows ? `${r.rows}건을 ${r.table} 에 적재했습니다.`
-                     : '가져온 행이 없어 적재하지 않았습니다.');
+                     : '조회된 행이 없어 적재하지 않았습니다.');
       } else {
         await api(`/ingest/jobs/${enc(j.id)}/runs`, { method: 'POST' });
         toast(`${j.name} 실행을 시작했습니다.`);
@@ -3488,7 +3127,7 @@
   async function ingDelete(j) {
     const ok = await confirmModal({
       title: '수집 작업 삭제',
-      body: `${j.name} 을(를) 지웁니다. 이미 적재된 ${j.phys} 테이블은 그대로 남습니다.`,
+      body: `${j.name} 을(를) 삭제합니다. 이미 적재된 ${j.phys} 테이블은 그대로 유지됩니다.`,
       ok: '삭제', danger: true, tone: 'warn',
     });
     if (!ok) return;
@@ -3517,36 +3156,35 @@
     const scheduled = j.kind === 'api' && j.trigger_type !== 'manual';
 
     const card = el(`<div class="card">
-      <div class="card-h"><span class="card-t">다음 단계</span>
-        <span class="t11 fnt sp">수집 → SOURCE → 데이터 모델</span></div>
+      <div class="card-h"><span class="card-t">다음 단계</span></div>
       <div class="card-b col g12">
         <div class="row g10" style="align-items:center;flex-wrap:wrap">
-          <span class="t11 fnt" style="width:92px;flex:none">만들어진 SOURCE</span>
+          <span class="t11 fnt" style="width:92px;flex:none">생성된 SOURCE</span>
           ${src ? `${grpTag('SOURCE', 'flex:none')}
             <span class="t12 b6">${esc(src.name)}</span>
             <span class="t11 fnt mono">${esc(src.phys)}</span>`
-            : `<span class="t12 fnt">아직 적재된 적이 없어 SOURCE 가 만들어지지 않았습니다.
-                 ${j.kind === 'file' ? '파일을 올리면' : '지금 실행 을 누르면'} 등록됩니다.</span>`}
+            : `<span class="t12 fnt">적재 이력이 없어 SOURCE 가 생성되지 않았습니다.
+                 ${j.kind === 'file' ? '파일 업로드 시' : '실행 시'} 등록됩니다.</span>`}
         </div>
         <div class="row g10" style="align-items:flex-start;flex-wrap:wrap">
-          <span class="t11 fnt" style="width:92px;flex:none;padding-top:6px">쓰는 데이터 모델</span>
+          <span class="t11 fnt" style="width:92px;flex:none;padding-top:6px">사용 데이터 모델</span>
           <span class="row g6 f1" style="flex-wrap:wrap;min-width:0" id="igUsers"></span>
         </div>
         ${scheduled ? `<div class="row g10" style="align-items:center;flex-wrap:wrap">
           <span class="t11 fnt" style="width:92px;flex:none">모니터링</span>
-          <span class="t12">예약 실행 중입니다. 실행 상태는 데이터 파이프라인 화면에서 함께 봅니다.</span>
+          <span class="t12">예약 실행 중입니다. 실행 상태는 데이터 파이프라인에서 확인할 수 있습니다.</span>
           <button class="lnk" id="igToPipe" style="font-size:var(--fs-sm)">파이프라인에서 보기 →</button>
         </div>` : ''}
         <div class="row g6" style="flex-wrap:wrap;padding-top:2px">
           <button class="btn sm" id="igSeeSrc" ${src ? '' : 'disabled'}>${ic14('eye')}수집 데이터 확인</button>
-          <button class="btn pri sm" id="igMakeModel" ${src ? '' : 'disabled'}>${ic14('plus')}데이터 모델 만들기</button>
+          <button class="btn pri sm" id="igMakeModel" ${src ? '' : 'disabled'}>${ic14('plus')}데이터 모델 생성</button>
         </div>
       </div></div>`);
 
     const uh = $('#igUsers', card);
     if (!src) uh.appendChild(el('<span class="t12 fnt">—</span>'));
     else if (!users.length) {
-      uh.appendChild(el(`<span class="t12 fnt">아직 없습니다 — 「데이터 모델 만들기」로 시작하세요.</span>`));
+      uh.appendChild(el(`<span class="t12 fnt">없습니다 — 「데이터 모델 생성」으로 시작하세요.</span>`));
     } else {
       users.forEach(u => {
         const b = el(`<button class="lnk row g4" style="font-size:var(--fs-sm);align-items:center;
@@ -3582,9 +3220,9 @@
         <span class="t13 b6 trunc">${esc(j.name)}</span>
         <span class="bdg ${j.paused ? 'wait' : 'pri'}">${esc(ING_KIND[j.kind] || j.kind)}</span>
         <span class="sp"></span>
-        <button class="btn sm" id="igRun">${ic14(j.kind === 'file' ? 'save' : 'play')}${j.kind === 'file' ? '파일 올리기' : '지금 실행'}</button>
+        <button class="btn sm" id="igRun">${ic14(j.kind === 'file' ? 'save' : 'play')}${j.kind === 'file' ? '파일 업로드' : '지금 실행'}</button>
         <button class="btn sm" id="igEdit">${ic14('pen')}수정</button>
-        <button class="btn sm dngr" id="igDel" title="수집 작업을 지웁니다. 이미 적재된 테이블은 남습니다.">${ic14('trash')}삭제</button>
+        <button class="btn sm dngr" id="igDel" title="수집 작업을 삭제합니다. 이미 적재된 테이블은 유지됩니다.">${ic14('trash')}삭제</button>
       </div>
       <div class="f1 col" style="min-height:0;overflow:auto;background:var(--panel-bg)">
         <div class="col g14" style="padding:16px 18px 24px"></div></div></div>`);
@@ -3621,14 +3259,13 @@
     const cols = j.columns || [];
     body.appendChild(el(`<div class="card">
       <div class="card-h"><span class="card-t">적재 컬럼</span>
-        <span class="t11 fnt sp">${cols.length}개 · 모두 문자열로 넣습니다</span></div>
+        <span class="t11 fnt sp">${cols.length}개 · 전체 문자열로 적재</span></div>
       <div class="card-b">
         <div class="row g6" style="flex-wrap:wrap">
           ${cols.map(c => `<span class="tag mono">${esc(c.name)}</span>`).join('') || '<span class="t12 fnt">없음</span>'}
         </div>
         <div class="t11 fnt" style="margin-top:10px;line-height:1.6">
-          타입을 정하고 값을 다듬는 일은 데이터 모델이 맡습니다.
-          수집은 원본을 그대로 넣어 언제든 다시 해석할 수 있게 둡니다.</div>
+          타입 변환과 정제는 데이터 모델에서 처리합니다.</div>
       </div></div>`));
 
     const hist = el(`<div class="card">
@@ -3638,13 +3275,13 @@
 
     if (j.kind === 'file') {
       $('#igHist', hist).innerHTML =
-        '<div class="t12 fnt">파일 수집은 파일을 올릴 때 그 자리에서 적재합니다. 예약 실행 이력이 없습니다.</div>';
+        '<div class="t12 fnt">파일 커넥터는 업로드 시 적재되며 예약 실행 이력이 없습니다.</div>';
     } else {
       api(`/ingest/jobs/${enc(j.id)}/runs?limit=15`).then(r => {
         const host = $('#igHist', hist);
         if (!host) return;
         const items = r.items || [];
-        if (!items.length) { host.innerHTML = '<div class="t12 fnt">아직 실행한 적이 없습니다.</div>'; return; }
+        if (!items.length) { host.innerHTML = '<div class="t12 fnt">실행 이력이 없습니다.</div>'; return; }
         host.innerHTML = `<div class="tbl" style="--cols:1fr 100px 150px 150px">
           <div class="th"><span>실행</span><span>상태</span><span>시작</span><span>종료</span></div>
           ${items.map(x => `<div class="tr static">
@@ -3699,10 +3336,10 @@
           <div class="fr"><span class="fr-l">수집 방식</span>
             <div class="seg" id="igK">
               <button data-k="api" class="${st.kind === 'api' ? 'on' : ''}" ${edit ? 'disabled' : ''}>${ic14('link')}API 연동</button>
-              <button data-k="file" class="${st.kind === 'file' ? 'on' : ''}" ${edit ? 'disabled' : ''}>${ic14('doc')}파일 올리기</button>
+              <button data-k="file" class="${st.kind === 'file' ? 'on' : ''}" ${edit ? 'disabled' : ''}>${ic14('doc')}파일 업로드</button>
             </div></div>
         </div>
-        ${edit ? '<span class="fr-h">수집 방식은 바꿀 수 없습니다. 다른 방식이 필요하면 새 작업을 만들어 주세요.</span>' : ''}
+        ${edit ? '<span class="fr-h">수집 방식은 변경할 수 없습니다. 새 작업을 생성해 주세요.</span>' : ''}
 
         <div id="igApi" style="${st.kind === 'api' ? '' : 'display:none'}">
           <div class="frm" style="gap:11px">
@@ -3712,14 +3349,13 @@
                 <select class="inp" id="igM" style="width:88px;flex:none">
                   ${['GET', 'POST'].map(x => `<option ${st.cfg.method === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
                 <input class="inp f1" id="igU" value="${esc(st.cfg.url || '')}" placeholder="https://api.example.com/orders"></div>
-              <span class="fr-h">날짜 자리표시자를 쓸 수 있습니다 —
+              <span class="fr-h">날짜 변수:
                 <span class="mono">{{ ymd }}</span> · <span class="mono">{{ ym }}</span> ·
-                <span class="mono">{{ date }}</span>, 뒤에 <span class="mono">-1</span> 을 붙이면
-                하루(ym 은 한 달) 전입니다. 실행할 때마다 다시 계산합니다.</span></div>
+                <span class="mono">{{ date }}</span>, 뒤에 <span class="mono">-1</span> 추가 시 1일(ym 은 1개월) 전. 실행 시점 기준으로 계산됩니다.</span></div>
             <div style="display:grid;grid-template-columns:1fr 168px;gap:12px;align-items:start">
               <div class="fr"><span class="fr-l">레코드 경로</span>
                 <input class="inp" id="igP" value="${esc(st.cfg.record_path || '')}" placeholder="예) data.items">
-                <span class="fr-h">응답 안에서 레코드 배열이 있는 위치입니다. 응답 자체가 배열이면 비워 두세요.</span></div>
+                <span class="fr-h">응답 내 레코드 배열 경로. 응답이 배열이면 비워 두세요.</span></div>
               <div class="fr"><span class="fr-l">인증 방식</span>
                 <select class="inp" id="igAK">
                   ${[['', '없음'], ['bearer', 'Bearer 토큰'], ['header', '헤더 키'],
@@ -3732,9 +3368,8 @@
                   value="${esc((st.cfg.auth || {}).name || '')}" placeholder="${((st.cfg.auth || {}).kind) === 'param' ? '파라미터 이름' : '헤더 이름'}">
                 <input class="inp f1" id="igAV" type="password"
                   value="${esc((st.cfg.auth || {}).token || (st.cfg.auth || {}).value || '')}" placeholder="인증 값"></div>
-              <span class="fr-h">인증 값은 저장 뒤 화면과 API 응답에서 가려집니다. 주소에 직접 적으면
-                가려지지 않으니 인증키는 이 칸에 넣어 주세요. 이미 URL 인코딩된 키(<span class="mono">%2F</span>·<span class="mono">%3D</span>
-                가 섞인)를 그대로 붙여 넣어도 다시 인코딩하지 않습니다.</span></div>
+              <span class="fr-h">인증 값은 저장 후 마스킹됩니다. 요청 주소에 직접 입력한 키는 마스킹되지 않습니다. URL 인코딩된 키(<span class="mono">%2F</span>·<span class="mono">%3D</span>
+                포함)는 그대로 입력하세요.</span></div>
 
             <div class="fr"><span class="fr-l">수집 범위</span>
               <div class="seg" id="igSc">
@@ -3770,12 +3405,12 @@
                 <div id="igScPoint" style="${sc.shape === 'point' ? '' : 'display:none'}">
                   <div class="fr"><span class="fr-l">기준 파라미터</span>
                     <input class="inp" id="igScP" value="${esc(sc.param || '')}" placeholder="DEAL_YMD">
-                    <span class="fr-h">시작·종료를 못 받는 원천입니다. 구간을 단위로 쪼개 한 칸씩 여러 번 부릅니다.</span></div></div>
+                    <span class="fr-h">증분 단위별로 나누어 호출합니다.</span></div></div>
 
                 <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start">
                   <div class="fr"><span class="fr-l">초기 수집 시작일</span>
                     <input class="inp" id="igScInit" type="date" value="${esc(sc.initial_start || '')}"></div>
-                  <div class="fr"><span class="fr-l">겹쳐 다시 가져올 구간</span>
+                  <div class="fr"><span class="fr-l">재수집 구간</span>
                     <select class="inp" id="igScOv">
                       ${[0, 1, 2, 3, 6].map(n =>
                         `<option value="${n}" ${Number(sc.overlap || 0) === n ? 'selected' : ''}>${n === 0 ? '없음' : n + ' 단위 전부터'}</option>`).join('')}</select></div>
@@ -3788,13 +3423,12 @@
             <div style="display:grid;grid-template-columns:232px 1fr;gap:12px;align-items:start">
               <div class="fr"><span class="fr-l">파라미터 이름</span>
                 <input class="inp" id="igFoP" value="${esc((sc.fanout || {}).param || '')}" placeholder="예) LAWD_CD">
-                <span class="fr-h">비워 두면 쓰지 않습니다.</span></div>
-              <div class="fr"><span class="fr-l">부를 값</span>
+                <span class="fr-h">미입력 시 사용하지 않습니다.</span></div>
+              <div class="fr"><span class="fr-l">반복 값</span>
                 <textarea class="inp mono" id="igFoV" rows="3" style="resize:vertical"
                   placeholder="11680&#10;11110&#10;11170">${esc(((sc.fanout || {}).values || []).join
                     ? ((sc.fanout || {}).values || []).join('\n') : ((sc.fanout || {}).values || ''))}</textarea>
-                <span class="fr-h">한 줄에 하나씩(쉼표도 됩니다). 시간 한 칸마다 이 값들을 모두 부릅니다 —
-                  지역처럼 «다음 값»을 계산할 수 없는 축에 씁니다.</span>
+                <span class="fr-h">줄바꿈 또는 쉼표로 구분. 증분 단위마다 모든 값을 호출합니다. (예: 지역 코드)</span>
                 <span class="fr-h" id="igFoHint"></span></div>
             </div>
 
@@ -3813,21 +3447,18 @@
               <div class="fr"><span class="fr-l">호출 간 간격</span>
                 <input class="inp" id="igPause" type="number" min="0" max="5" step="0.1"
                   value="${esc(String(st.cfg.pause == null ? '' : st.cfg.pause))}" placeholder="0.2">
-                <span class="fr-h">초. 원천이 초당 호출 수를 제한할 때 씁니다.</span></div>
+                <span class="fr-h">단위: 초. 원천의 호출 제한이 있을 때 설정합니다.</span></div>
             </div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;align-items:start">
               <div class="fr"><span class="fr-l">한 번에 최대 요청 수</span>
                 <input class="inp" id="igMaxCalls" type="number" min="0"
                   value="${esc(String(sc.max_calls_per_run || ''))}" placeholder="제한 없음">
-                <span class="fr-h">백필처럼 요청이 수백 번이 되면 한 실행이 너무 길어져 끊깁니다.
-                  여기서 끊어 두면 돈 데까지 적재하고, 남은 구간은 이어서 다시 돕니다.
-                  시간 한 칸은 통째로 돌거나 아예 돌지 않습니다 — 반쪽만 들어온 달이
-                  생기지 않게 하기 위해서입니다.</span></div>
+                <span class="fr-h">초과 시 완료된 구간까지 적재하고, 남은 구간은 다음 실행에서 이어서 수집합니다. 증분 단위는 분할하지 않습니다.</span></div>
               <div></div>
             </div>
-            <span class="fr-h">페이지 번호 파라미터를 비우면 한 번만 부릅니다.
-              <b>한 번에 다 오지 않는 원천에서 이것을 비워 두면 나머지가 조용히 사라집니다</b> —
-              오류도 경고도 나지 않고, 그 위에서 계산한 값만 틀립니다.</span>
+            <span class="fr-h">페이지 번호 파라미터 미입력 시 1회만 호출합니다.
+              <b>페이지가 나뉘는 원천은 반드시 입력하세요</b> —
+              미입력 시 오류 없이 일부 데이터가 누락됩니다.</span>
           </div></div>
 
         <div id="igFile" style="${st.kind === 'file' ? '' : 'display:none'}">
@@ -3842,7 +3473,7 @@
                   value="${esc(st.cfg.delimiter || ',')}" placeholder="구분자">
                 <button class="btn" id="igPick">${ic14('doc')}파일 선택</button>
                 <span class="t12 fnt trunc" id="igFn">${st.file ? esc(st.file.name) : '선택한 파일 없음'}</span></div>
-              <span class="fr-h">여기서 고른 파일은 컬럼을 확인하는 데만 씁니다. 실제 적재는 저장한 뒤 파일 올리기로 합니다.</span></div>
+              <span class="fr-h">컬럼 확인용 파일입니다. 적재는 저장 후 파일 업로드로 진행합니다.</span></div>
           </div></div>
 
         ${sec('eye', '데이터 미리보기')}
@@ -3873,14 +3504,14 @@
                   `<option ${(edit ? job.freq : '') === f ? 'selected' : ''}>${f}</option>`).join('')}</select></div>
           </div></div>
 
-        <span class="fr-h">대상 테이블 이름은 소문자·숫자·밑줄만 씁니다.
-          <b>증분 적재</b>는 가져온 만큼 뒤에 쌓고, <b>전체 적재</b>는 기존 데이터를 지우고 새로 넣습니다.</span>
+        <span class="fr-h">대상 테이블 이름은 소문자·숫자·밑줄만 사용합니다.
+          <b>증분 적재</b>는 기존 데이터에 추가하고, <b>전체 적재</b>는 기존 데이터를 대체합니다.</span>
 
         <div class="note info">${ic14('info')}<span>원본 데이터는 변형하지 않고 저장합니다.
           데이터 정제와 타입 변환은 <b>데이터 모델</b>에서 설정할 수 있습니다.</span></div>
       </div></div>
       <div class="modal-f"><button class="btn sp" data-close>취소</button>
-        <button class="btn pri" id="igOk">${ic14(edit ? 'save' : 'plus')}${edit ? '저장' : '수집 작업 만들기'}</button></div>`;
+        <button class="btn pri" id="igOk">${ic14(edit ? 'save' : 'plus')}${edit ? '저장' : '수집 작업 생성'}</button></div>`;
 
     const { m, close } = modal(html(), { onBackdrop: () => abortPrev() });
 
@@ -3950,13 +3581,13 @@
       const wm = edit ? job.watermark : null;
       const unit = s.unit === 'month' ? '개월' : '일';
       const from = wm
-        ? `${wm}${s.overlap ? ` (겹침 ${s.overlap}${unit} 적용하면 그 이전부터)` : ''}`
+        ? `${wm}${s.overlap ? ` (재수집 구간 ${s.overlap}${unit} 적용)` : ''}`
         : (s.initial_start || '초기 수집 시작일');
       h.innerHTML = `기준 시점: ${wm
         ? `마지막으로 <b>${esc(wm)}</b> 까지 가져왔습니다.`
-        : '아직 가져온 적이 없어 <b>초기 수집 시작일</b>부터 시작합니다.'}
+        : '수집 이력이 없어 <b>초기 수집 시작일</b>부터 시작합니다.'}
         조회 범위: <b>${esc(from)}</b> ~ <b>실행 시점</b>.
-        ${s.shape === 'point' ? '단위마다 한 번씩 나눠 부릅니다(최대 120칸).' : '한 번에 부릅니다.'}`;
+        ${s.shape === 'point' ? '단위별로 나누어 호출합니다(최대 120회).' : '한 번에 호출합니다.'}`;
       fanHint(fan, s.shape === 'point' ? null : 1);
     }
 
@@ -3967,9 +3598,8 @@
       if (!h) return;
       if (!fan) { h.textContent = ''; return; }
       h.innerHTML = steps === 1
-        ? `값 <b>${fan}개</b> → 실행마다 <b>${fan}번</b> 부릅니다.`
-        : `값 <b>${fan}개</b> → 시간 한 칸마다 ${fan}번씩 부릅니다.
-           24칸이면 <b>${(fan * 24).toLocaleString()}번</b>입니다.`;
+        ? `값 <b>${fan}개</b> → 실행마다 <b>${fan}번</b> 호출합니다.`
+        : `값 <b>${fan}개</b> → 증분 단위마다 ${fan}회 호출. 24개 단위 기준 <b>${(fan * 24).toLocaleString()}번</b>입니다.`;
     }
 
     $$('#igSc button', m).forEach(b => b.onclick = () => {
@@ -4061,7 +3691,7 @@
 
       if (p.state === 'loading') {
         box.innerHTML = prevBar(
-          `<span class="t12 fnt">${p.slow ? 'API 응답을 기다리고 있습니다' : '샘플을 가져오는 중…'}</span>
+          `<span class="t12 fnt">${p.slow ? 'API 응답 대기 중' : '샘플을 가져오는 중…'}</span>
            <span class="sp"></span>
            ${p.slow ? '<button class="btn sm" id="igCancel">요청 취소</button>' : ''}`)
           + `<div style="flex:1;overflow:hidden">${skelRows()}</div>`;
@@ -4084,12 +3714,12 @@
         box.innerHTML = prevBar(
           `<span class="row g4 t12" style="color:var(--ok)">${ic14('checkc')}컬럼 ${st.cols.length}개 · 샘플 ${st.sampled}건</span>
            <span class="sp"></span>
-           <span class="t11 fnt">${st.rows.length > 8 ? '앞 8줄만 보여줍니다' : '이 컬럼으로 저장됩니다'}</span>
+           <span class="t11 fnt">${st.rows.length > 8 ? '상위 8행' : '저장 컬럼'}</span>
            <button class="btn sm" id="igRetry">${ic14('rot')}다시 조회</button>`)
           + (st.rows.length ? prevTable()
              : `<div class="empty" style="flex:1;padding:0">${ic('db')}
-                  <span class="empty-t">가져온 행이 없습니다</span>
-                  <span class="t12 fnt">조건을 넓히거나 적재 이력을 확인해 보세요.</span>
+                  <span class="empty-t">조회된 행이 없습니다</span>
+                  <span class="t12 fnt">조회 조건 또는 적재 이력을 확인해 주세요.</span>
                   <span>연결은 됐지만 조회 결과가 비어 있습니다. 조회 조건을 확인해 주세요.</span></div>`);
         $('#igRetry', m).onclick = () => runPrev(true);
         return;
@@ -4101,10 +3731,10 @@
           <span class="sp"></span>
           ${canceled ? `<button class="btn sm" id="igRetry">${ic14('rot')}다시 시도</button>` : ''}`)
         + `<div class="empty" style="flex:1;padding:0">${ic('db')}
-             <span class="empty-t">아직 가져온 데이터가 없습니다</span>
+             <span class="empty-t">조회된 데이터가 없습니다</span>
              <span>${st.kind === 'api'
-               ? '요청 주소를 입력하면 샘플을 자동으로 가져옵니다.'
-               : '파일을 선택하면 샘플을 자동으로 읽습니다.'}</span></div>`;
+               ? '요청 주소 입력 시 샘플을 자동 조회합니다.'
+               : '파일 선택 시 샘플을 자동 조회합니다.'}</span></div>`;
       const r = $('#igRetry', m);
       if (r) r.onclick = () => runPrev(true);
     }
@@ -4213,10 +3843,10 @@
           ? (!scope.start_param || !scope.end_param) && '시작일·종료일 파라미터 이름'
           : !scope.param && '기준 파라미터 이름';
         if (missing) { toast(`증분 수집의 ${missing}을(를) 입력해 주세요.`, 'warn'); return; }
-        if (!scope.initial_start) { toast('초기 수집 시작일을 골라 주세요.', 'warn'); return; }
+        if (!scope.initial_start) { toast('초기 수집 시작일을 선택해 주세요.', 'warn'); return; }
       }
       if (scope.fanout && !scope.fanout.values.length) {
-        toast('반복 파라미터의 부를 값을 한 줄에 하나씩 적어 주세요.', 'warn'); return;
+        toast('반복 파라미터의 부를 값을 한 줄에 하나씩 입력해 주세요.', 'warn'); return;
       }
       if (!scope.fanout && $('#igFoV', m).value.trim()) {
         toast('반복 파라미터의 이름을 입력해 주세요.', 'warn'); return;
@@ -4238,7 +3868,7 @@
           : await api('/ingest/jobs', { method: 'POST', body: JSON.stringify(payload) });
         close();
         toast(edit ? `${name} 을(를) 저장했습니다.`
-                   : `${name} 을(를) 만들었습니다. ${saved.phys} 원천이 데이터 모델에 등록됩니다.`);
+                   : `${name} 을(를) 생성했습니다. ${saved.phys} 원천이 데이터 모델에 등록됩니다.`);
         await loadIngest();
         await boot({ keep: true });
         openIngTab(saved.id);
@@ -4276,12 +3906,17 @@
 
   /* 첫 기동에 목록을 함께 받는다 */
 
-  splash('데이터를 불러오는 중입니다…');
+  splash('불러오는 중…');
   boot().then(watchStart).catch(e => {
     splash(`서버에 연결하지 못했습니다.\n\n${e.message}\n\n` +
            `API 주소: ${BASE}\n` +
            `서버를 켜려면 프로젝트 루트에서 ./datamates/run.sh 를 실행하세요.`, 'err');
     console.error(e);
+    if (CATALOG && e.status) {      // 서버는 켜져 있고 이 데이터셋만 못 읽는다 — 갇히지 않게 기본 데이터셋으로 나갈 길을 둔다
+      const b = qBtn('기본 데이터셋 열기', 'secondary', () => { localStorage.setItem('datamates.catalog', ''); location.href = location.pathname; });
+      b.style.marginTop = '20px';
+      $('#app').firstElementChild.firstElementChild.appendChild(b);
+    }
   });
 
   /* 콘솔에서 쓸 수 있게 열어 둔다.

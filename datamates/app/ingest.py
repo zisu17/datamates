@@ -4,18 +4,17 @@
 정제는 dbt 모델이 한다. 타입 캐스팅조차 하지 않고 문자열로 두는 것이 기본이다.
 여기서 한 줄이라도 변환하면 가공 로직이 두 군데로 갈라져 계보가 끊긴다.
 
-적재 엔진은 DuckDB(DuckLake) 다. 웨어하우스가 Iceberg 였을 때는 pyiceberg 로
-REST 카탈로그에 직접 커밋했다 — dbt-spark 경로가 호출마다 JVM 기동 15초를 물었기
-때문이다. DuckLake 로 옮긴 지금은 dbt 도 같은 엔진을 쓰므로 그 우회의 이유가
-사라졌고, 수집·모델이 하나의 카탈로그(Postgres `ducklake` DB)에 커밋한다.
+적재는 Databricks SQL 창고가 한다. 행을 Parquet 파일 하나로 만들어 Unity Catalog
+볼륨(<스키마>.landing)에 올리고, 그 파일을 read_files 로 읽어 Delta 테이블에 넣는다.
+행마다 INSERT 를 보내는 것보다 수십 배 빠르고, 타입이 파일에 적혀 있어 Databricks 가
+추측하지 않는다(값은 전부 문자열이다). 올린 파일은 적재가 끝나면 지운다 — 데이터는
+이미 Delta 에 있고, 남겨 두면 덧붙이기마다 볼륨만 불어난다.
 
-전체 교체(overwrite)는 CREATE OR REPLACE 로 한다 — DuckLake 커밋이 스냅샷이라
-읽는 쪽은 교체 도중에도 이전 스냅샷을 본다. 덧붙임(append)은 INSERT BY NAME 으로
-컬럼 순서에 기대지 않는다.
+전체 교체(overwrite)는 CREATE OR REPLACE 로 한다 — Delta 커밋이라 읽는 쪽은 교체
+도중에도 이전 판을 본다. 덧붙임(append)은 INSERT BY NAME 으로 컬럼 순서에 기대지 않는다.
 
-수집 태스크는 dbt 빌드 태스크와 같은 Airflow 풀(iceberg_write)에 넣는다.
-카탈로그가 SQLite 였을 때는 동시 커밋이 반드시 깨져서 슬롯 1로 **직렬화**하려는
-장치였고, 지금은 동시 커밋 수를 한곳에서 조이는 손잡이로 남았다. daggen 참고.
+수집 태스크는 dbt 빌드 태스크와 같은 Airflow 풀(warehouse_write)에 넣는다.
+동시 커밋 수를 한곳에서 조이는 손잡이다. daggen 참고.
 """
 
 from __future__ import annotations
@@ -23,19 +22,18 @@ from __future__ import annotations
 import csv
 import io
 import json
+import os
 import re
+import tempfile
 import time
+import uuid
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
-from . import dbtproj, store
-from .config import dbt_env
+from . import config, dbtproj, store, warehouse
 from .errors import ApiError
-
-# 수집이 적재하는 네임스페이스. analytics 는 dbt 소유, raw 는 수집 소유다.
-RAW_SCHEMA = "raw"
 
 # 표본 조회에서 읽을 최대 행수. 스키마 추론과 미리보기에만 쓴다.
 SAMPLE_LIMIT = 50
@@ -56,8 +54,8 @@ _NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*(ymd|ym|date)\s*([+-]\d+)?\s*\}\}")
 _LEFTOVER_RE = re.compile(r"\{\{[^{}]*\}\}")
 _PLACEHOLDER_HELP = (
-    "쓸 수 있는 자리표시자: {{ ymd }}→20260811, {{ ym }}→202608, {{ date }}→2026-08-11. "
-    "뒤에 -1 을 붙이면 하루 전이고, ym 은 한 달 전입니다. 예) DEAL_YMD={{ ym-1 }}")
+    "사용 가능한 날짜 변수: {{ ymd }}→20260811, {{ ym }}→202608, {{ date }}→2026-08-11. "
+    "뒤에 -1 추가 시 1일 전(ym 은 1개월 전). 예) DEAL_YMD={{ ym-1 }}")
 
 # 다시 걸어 볼 만한 응답. 4xx 는 몇 번을 걸어도 같은 답이 오므로 넣지 않는다.
 RETRY_STATUS = {408, 425, 429, 500, 502, 503, 504}
@@ -72,48 +70,8 @@ MAX_PAGES = 500
 def check_table_name(name: str) -> None:
     if not _NAME_RE.match(name or ""):
         raise ApiError("INVALID_ARGUMENT",
-                       "테이블 이름은 소문자로 시작하고 소문자·숫자·밑줄만 쓸 수 있습니다 "
+                       "테이블 이름은 소문자로 시작하고 소문자·숫자·밑줄만 사용할 수 있습니다 "
                        "(2~63자). 예: raw_orders")
-
-
-# ---------------------------------------------------------------- 카탈로그
-
-def catalog() -> Any:
-    """DuckLake 쓰기 커넥션. dbt 가 쓰는 것과 같은 카탈로그(Postgres)다.
-
-    호출마다 새로 열고 load() 가 닫는다 — 수집은 드물고 한 번에 끝나는 일이라
-    커넥션을 들고 있을 이유가 없고, 짧게 열면 호스트·Airflow 컨테이너 어디서
-    불려도 상태가 남지 않는다. 동시 커밋은 DuckLake 가 Postgres 트랜잭션으로
-    중재한다.
-    """
-    try:
-        import duckdb
-    except ImportError as e:      # pragma: no cover
-        raise ApiError("UPSTREAM_UNAVAILABLE",
-                       "적재 엔진(duckdb)이 설치되어 있지 않습니다.",
-                       status=503) from e
-    env = dbt_env()
-    minio = env.get("MINIO_ENDPOINT", "http://localhost:9000")
-    host = minio.split("://", 1)[-1].rstrip("/")
-    con = duckdb.connect()
-    con.execute("INSTALL ducklake; INSTALL postgres; LOAD ducklake;")
-    con.execute(
-        "CREATE OR REPLACE SECRET ingest_s3 (TYPE s3, KEY_ID ?, SECRET ?, ENDPOINT ?, "
-        "USE_SSL ?, URL_STYLE 'path', REGION 'us-east-1');",
-        [env.get("MINIO_ROOT_USER", "minioadmin"),
-         env.get("MINIO_ROOT_PASSWORD", "minioadmin"),
-         host, minio.startswith("https://")])
-    con.execute(
-        "ATTACH 'ducklake:postgres:dbname=ducklake host={h} port={p} user={u} password={pw}' AS lake"
-        .format(h=env.get("POSTGRES_HOST", "localhost"),
-                p=env.get("POSTGRES_PORT", "5432"),
-                u=env.get("POSTGRES_USER", "datamates"),
-                pw=env.get("POSTGRES_PASSWORD", "datamates")))
-    return con
-
-
-def ensure_namespace(cat: Any) -> None:
-    cat.execute(f'CREATE SCHEMA IF NOT EXISTS lake."{RAW_SCHEMA}"')
 
 
 # ---------------------------------------------------------------- 표본 읽기
@@ -182,7 +140,7 @@ def _check_leftover(url: str) -> None:
     left = _LEFTOVER_RE.search(url)
     if left:
         raise ApiError("INVALID_ARGUMENT",
-                       f"주소의 {left.group(0)} 은(는) 알 수 없는 자리표시자입니다. "
+                       f"주소의 {left.group(0)} 은(는) 지원하지 않는 날짜 변수입니다. "
                        + _PLACEHOLDER_HELP)
 
 
@@ -289,8 +247,8 @@ def scope_calls(scope: dict[str, Any], watermark: str | None,
         raise ApiError(
             "INVALID_ARGUMENT",
             f"가져올 구간이 {MAX_STEPS}회를 넘습니다 ({start} ~ {end}). "
-            f"초기 수집 시작일을 뒤로 옮기거나, 먼저 짧은 구간으로 한 번 돌려 "
-            f"기준 시점을 만든 뒤 이어서 실행해 주세요.")
+            f"초기 수집 시작일을 뒤로 조정하거나, 짧은 구간을 먼저 실행해 "
+            f"기준 시점을 생성한 후 다시 실행해 주세요.")
     if not steps:
         return [({param: _fmt_point(end, fmt)}, end)]
     # 마지막 칸은 «그 칸» 까지 덮은 것이다. 다음 실행의 시작점이 된다.
@@ -338,7 +296,7 @@ def call_plan(scope: dict[str, Any], watermark: str | None,
     if fan_param and not values:
         raise ApiError("INVALID_ARGUMENT",
                        f"반복 파라미터 {fan_param} 의 값 목록이 비어 있습니다. "
-                       f"부를 값을 한 줄에 하나씩 적어 주세요.")
+                       f"반복 값을 한 줄에 하나씩 입력해 주세요.")
     if values and not fan_param:
         raise ApiError("INVALID_ARGUMENT", "반복 파라미터의 이름을 입력해 주세요.")
 
@@ -356,9 +314,9 @@ def call_plan(scope: dict[str, Any], watermark: str | None,
     if total > MAX_CALLS:
         raise ApiError(
             "INVALID_ARGUMENT",
-            f"이번 실행이 원천을 {total:,}번 부르게 됩니다 (최대 {MAX_CALLS:,}번). "
-            f"반복 파라미터 값을 줄이거나, 초기 수집 시작일을 뒤로 옮겨 "
-            f"나눠서 가져와 주세요.")
+            f"이번 실행의 원천 호출 수가 {total:,}회입니다 (최대 {MAX_CALLS:,}회). "
+            f"반복 파라미터 값을 줄이거나, 초기 수집 시작일을 뒤로 조정해 "
+            f"나누어 수집해 주세요.")
     return plan
 
 
@@ -428,7 +386,7 @@ def _api_error(body: Any) -> str | None:
         if isinstance(h, dict):
             msg = str(h.get("returnAuthMsg") or h.get("errMsg") or "").strip()
             code = str(h.get("returnReasonCode") or "").strip()
-            return f"{msg} (코드 {code})" if code else (msg or "원천이 오류를 돌려주었습니다.")
+            return f"{msg} (코드 {code})" if code else (msg or "원천에서 오류를 반환했습니다.")
 
     for key in ("response", "Response"):
         r = body.get(key)
@@ -532,11 +490,11 @@ def _records(body: Any, record_path: str) -> list[dict[str, Any]]:
         rows = [rows]
     if not isinstance(rows, list):
         raise ApiError("INVALID_ARGUMENT",
-                       "레코드 목록을 찾지 못했습니다. 응답 안의 배열 경로를 레코드 경로 칸에 적어 주세요.")
+                       "레코드 목록을 찾지 못했습니다. 응답 내 배열 경로를 레코드 경로에 입력해 주세요.")
     out = [x for x in rows if isinstance(x, dict)]
     if not out and rows:
         raise ApiError("INVALID_ARGUMENT",
-                       "레코드가 객체 배열이 아닙니다. 이 형태는 아직 지원하지 않습니다.")
+                       "레코드가 객체 배열이 아닙니다. 지원하지 않는 형식입니다.")
     return out
 
 
@@ -557,8 +515,8 @@ def resolve_auth(cfg: dict[str, Any]) -> dict[str, Any]:
     cred = store.credential_get(str(cid))
     if not cred:
         raise ApiError("INVALID_ARGUMENT",
-                       "이 커넥터가 쓰던 자격증명을 찾지 못했습니다. "
-                       "지워졌을 수 있습니다 — 수정 화면에서 다시 골라 주세요.")
+                       "커넥터의 자격증명을 찾을 수 없습니다. "
+                       "삭제되었을 수 있습니다. 편집에서 자격증명을 다시 선택해 주세요.")
     kind = cred["kind"]
     out = {"kind": kind, "name": cred["param"] or auth.get("name") or ""}
     if kind == "bearer":
@@ -737,7 +695,7 @@ def parse_file(text: str, cfg: dict[str, Any], limit: int = SAMPLE_LIMIT) -> lis
         if not rows:
             raise ApiError("INVALID_ARGUMENT", "읽을 레코드가 없습니다.")
         return rows
-    raise ApiError("INVALID_ARGUMENT", f"{fmt} 형식은 아직 지원하지 않습니다.")
+    raise ApiError("INVALID_ARGUMENT", f"{fmt} 형식은 지원하지 않습니다.")
 
 
 # ---------------------------------------------------------------- 스키마
@@ -770,9 +728,9 @@ def to_arrow(rows: list[dict[str, Any]], columns: list[dict[str, str]],
     names = [c["name"] for c in columns]
     if INGESTED_AT in names:
         raise ApiError("VALIDATION_FAILED",
-                       f"원본에 {INGESTED_AT} 컬럼이 있습니다. 적재 시각을 담는 자리라 "
-                       f"겹칠 수 없습니다. 레코드 경로를 확인하거나 원천에서 이름을 "
-                       f"바꿔 주세요.")
+                       f"원본에 {INGESTED_AT} 컬럼이 있습니다. 적재 시각 저장용으로 예약된 "
+                       f"이름입니다. 레코드 경로를 확인하거나 원천에서 이름을 "
+                       f"변경해 주세요.")
     data = {}
     for n in names:
         col = []
@@ -802,7 +760,7 @@ def apply_dedupe(rows: list[dict[str, Any]], dedupe: str) -> tuple[list[dict[str
     """중복 기준이 같은 행은 마지막 것만 남긴다. (남은 행, 버린 수)
 
     **이번에 적재하는 묶음 안에서만 본다.** 이미 테이블에 들어가 있는 행과는
-    비교하지 않는다 — Iceberg 에서 그것을 하려면 기존 데이터를 읽어 병합(merge)해야
+    비교하지 않는다 — Delta 에서 그것을 하려면 기존 데이터를 읽어 병합(merge)해야
     하고, 그건 «원본을 그대로 넣는다» 는 수집의 약속을 넘어선다.
 
     그래서 이 설정이 «완전한 유일성» 을 뜻하는 경우는 전체 교체(overwrite)일 때다.
@@ -840,46 +798,62 @@ def load(table_name: str, rows: list[dict[str, Any]],
     스키마가 이미 있는 테이블과 다르면 «컬럼이 늘어난 경우»만 허용하지 않고
     실패시킨다. 조용히 맞추면 어긋난 데이터가 그대로 쌓인다.
     """
+    import pyarrow.parquet as pq
+
     rows, dropped = apply_dedupe(rows, dedupe)
-    full = f"{RAW_SCHEMA}.{table_name}"
+    full = f"{config.RAW_SCHEMA}.{table_name}"
     # 한 번의 적재는 같은 시각을 갖는다. 행마다 다시 찍으면 같은 배치가 초 단위로
     # 갈라져, 최신 행을 고를 때 배치가 아니라 행 순서를 따르게 된다.
     arrow = to_arrow(rows, columns, _now().isoformat(timespec="seconds"))
 
-    con = catalog()
-    try:
-        ensure_namespace(con)
-        have_rows = con.execute(
-            "SELECT column_name FROM information_schema.columns "
-            "WHERE table_catalog = 'lake' AND table_schema = ? AND table_name = ?",
-            [RAW_SCHEMA, table_name]).fetchall()
-        exists = bool(have_rows)
+    cat = warehouse.catalog()
+    schema = f"`{cat}`.`{config.RAW_SCHEMA}`"
+    qualified = f"{schema}.`{table_name}`"
+    with tempfile.TemporaryDirectory(prefix="datamates_ingest_") as tmp:
+        local = os.path.join(tmp, "batch.parquet")
+        pq.write_table(arrow, local)
+        # 파일 이름을 적재마다 다르게 한다. 같은 테이블에 두 적재가 겹쳐도 서로의 파일을 덮지 않는다.
+        remote = f"/Volumes/{cat}/{config.RAW_SCHEMA}/landing/{table_name}-{uuid.uuid4().hex}.parquet"
+        # schemaEvolutionMode => 'none': read_files 가 기본으로 붙이는 여분 컬럼(_rescued_data)을 막는다.
+        incoming = (f"read_files('{remote}', format => 'parquet', "
+                    f"schemaEvolutionMode => 'none')")
 
-        if exists:
-            have = {r[0] for r in have_rows}
-            want = set(arrow.schema.names)
-            if want != have:
-                raise ApiError(
-                    "VALIDATION_FAILED",
-                    f"{full} 의 컬럼이 기존 테이블과 다릅니다. "
-                    f"새로 생긴 컬럼: {', '.join(sorted(want - have)) or '없음'} / "
-                    f"사라진 컬럼: {', '.join(sorted(have - want)) or '없음'}. "
-                    f"스키마를 확인하고 다시 저장해 주세요.")
+        con = warehouse.open_connection(write=True, staging_dir=tmp)
+        cur = con.cursor()
+        try:
+            cur.execute(f"CREATE SCHEMA IF NOT EXISTS {schema}")
+            cur.execute(f"CREATE VOLUME IF NOT EXISTS {schema}.`landing`")
+            cur.execute(f"SELECT column_name FROM `{cat}`.information_schema.columns "
+                        "WHERE table_schema = ? AND table_name = ?", [config.RAW_SCHEMA, table_name])
+            have = {r[0] for r in cur.fetchall()}
+            exists = bool(have)
 
-        con.register("__incoming", arrow)
-        qualified = f'lake."{RAW_SCHEMA}"."{table_name}"'
-        if not exists:
-            con.execute(f"CREATE TABLE {qualified} AS SELECT * FROM __incoming")
-        elif mode == "overwrite":
-            # 스냅샷 커밋이라 원자적이다 — 읽는 쪽은 교체가 끝나기 전까지 이전
-            # 스냅샷을 본다 (Iceberg 시절 tbl.overwrite 와 같은 성질).
-            con.execute(f"CREATE OR REPLACE TABLE {qualified} AS SELECT * FROM __incoming")
-        else:
-            # BY NAME: 컬럼 «이름» 으로 맞춘다. 위에서 집합이 같음을 확인했으므로
-            # 순서가 달라도 어긋나지 않는다.
-            con.execute(f"INSERT INTO {qualified} BY NAME SELECT * FROM __incoming")
-    finally:
-        con.close()
+            if exists:
+                want = set(arrow.schema.names)
+                if want != have:
+                    raise ApiError(
+                        "VALIDATION_FAILED",
+                        f"{full} 의 컬럼이 기존 테이블과 다릅니다. "
+                        f"추가된 컬럼: {', '.join(sorted(want - have)) or '없음'} / "
+                        f"제거된 컬럼: {', '.join(sorted(have - want)) or '없음'}. "
+                        f"스키마를 확인하고 다시 저장해 주세요.")
+
+            cur.execute(f"PUT '{local}' INTO '{remote}' OVERWRITE")
+            try:
+                if not exists:
+                    cur.execute(f"CREATE TABLE {qualified} AS SELECT * FROM {incoming}")
+                elif mode == "overwrite":
+                    # Delta 커밋이라 원자적이다 — 읽는 쪽은 교체가 끝나기 전까지 이전 판을 본다.
+                    cur.execute(f"CREATE OR REPLACE TABLE {qualified} AS SELECT * FROM {incoming}")
+                else:
+                    # BY NAME: 컬럼 «이름» 으로 맞춘다. 위에서 집합이 같음을 확인했으므로
+                    # 순서가 달라도 어긋나지 않는다.
+                    cur.execute(f"INSERT INTO {qualified} BY NAME SELECT * FROM {incoming}")
+            finally:
+                cur.execute(f"REMOVE '{remote}'")
+        finally:
+            cur.close()
+            con.close()
 
     out = {"table": full, "rows": len(rows), "mode": mode, "created": not exists}
     if dropped:
@@ -925,7 +899,7 @@ def sample(kind: str, cfg: dict[str, Any], text: str | None = None,
         return fetch_api(cfg, extra=extra)
     if kind == "file":
         return parse_file(text or "", cfg)
-    raise ApiError("INVALID_ARGUMENT", f"{kind} 수집 방식은 아직 지원하지 않습니다.")
+    raise ApiError("INVALID_ARGUMENT", f"{kind} 수집 방식은 지원하지 않습니다.")
 
 
 def run_job(job: dict[str, Any], text: str | None = None) -> dict[str, Any]:
@@ -947,7 +921,7 @@ def run_job(job: dict[str, Any], text: str | None = None) -> dict[str, Any]:
     if job["kind"] != "api":
         rows = parse_file(text or "", job["config"], limit=0)
         if not rows:
-            return {"table": f"{RAW_SCHEMA}.{job['target']}", "rows": 0,
+            return {"table": f"{config.RAW_SCHEMA}.{job['target']}", "rows": 0,
                     "mode": job["mode"], "created": False}
         columns = job.get("columns") or infer_columns(rows)
         return load(job["target"], rows, columns, job["mode"], job.get("dedupe") or "")
@@ -994,7 +968,7 @@ def run_job(job: dict[str, Any], text: str | None = None) -> dict[str, Any]:
             store.ingest_mark(job["id"], covered.isoformat())
 
     out: dict[str, Any] = {
-        "table": f"{RAW_SCHEMA}.{job['target']}", "rows": total_rows,
+        "table": f"{config.RAW_SCHEMA}.{job['target']}", "rows": total_rows,
         "mode": job["mode"], "created": created,
         "calls": total_calls, "pages": total_pages, "groups": len(plan),
     }
@@ -1035,7 +1009,7 @@ def sync_sources(jobs: list[dict[str, Any]] | None = None) -> None:
     """
     jobs = store.ingest_jobs() if jobs is None else jobs
 
-    path = dbtproj.SOURCES_PATH
+    path = dbtproj._sources_path()
     prev = path.read_text() if path.exists() else None
     dbtproj.write_sources(source_tables(jobs))
     try:

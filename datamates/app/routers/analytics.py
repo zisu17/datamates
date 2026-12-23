@@ -16,7 +16,7 @@ from .. import manifest, store, warehouse
 from ..analytics import client
 from ..analytics import query as qbuild
 from ..analytics import sync as ds_sync
-from ..config import SUPERSET_PREFIX
+from ..config import SUPERSET_PREFIX, TIMEZONE
 from ..errors import ApiError
 
 router = APIRouter(prefix="/analytics", tags=["analytics"])
@@ -36,37 +36,28 @@ def _model_index() -> tuple[dict[int, dict[str, Any]], dict[str, dict[str, Any]]
     return by_ds, by_id
 
 
-def _load_time_sql(where_phys: str | None = None) -> str:
-    """DuckLake 메타데이터에서 테이블별 마지막 적재 시각을 조회한다.
+def _load_time_sql(where_phys: str | None = None) -> tuple[str, list[Any]]:
+    """Unity Catalog 가 기록한 테이블별 마지막 변경 시각(last_altered)을 조회한다.
 
-    end_snapshot IS NULL 은 «지금 살아 있는 판» 이라는 뜻이다. 빼면 이름이 바뀌거나
-    지워진 항목까지 섞여 든다.
+    Delta 테이블에 쓰기(적재·dbt 빌드)가 커밋되면 이 값이 바뀐다.
     """
-    a = warehouse.ALIAS
-    # DuckLake 는 ATTACH 할 때 메타데이터 표를 별도 카탈로그에 붙인다 —
-    # 데이터가 있는 `ice` 가 아니라 `__ducklake_metadata_ice` 다.
-    meta = f"__ducklake_metadata_{a}"
-    where = f"WHERE s.schema_name || '.' || t.table_name = '{where_phys}'" if where_phys else ""
-    return f"""
-        SELECT s.schema_name || '.' || t.table_name AS phys,
-               max(sn.snapshot_time)                AS t
-        FROM {meta}.ducklake_data_file df
-        JOIN {meta}.ducklake_table  t ON t.table_id  = df.table_id  AND t.end_snapshot IS NULL
-        JOIN {meta}.ducklake_schema s ON s.schema_id = t.schema_id  AND s.end_snapshot IS NULL
-        JOIN {a}.snapshots()       sn ON sn.snapshot_id = df.begin_snapshot
-        {where}
-        GROUP BY 1"""
+    sql = (f"SELECT table_schema || '.' || table_name AS phys, last_altered AS t "
+           f"FROM `{warehouse.catalog()}`.information_schema.tables "
+           "WHERE table_schema <> 'information_schema'")
+    if not where_phys:
+        return sql, []
+    return sql + " AND table_schema || '.' || table_name = ?", [where_phys]
 
 
 def _last_load(phys: str) -> str:
-    """그 테이블이 마지막으로 적재된 시각 — DuckLake 스냅샷 타임스탬프.
+    """그 테이블이 마지막으로 적재된 시각 — Unity Catalog 의 last_altered.
 
     Superset 은 이걸 모른다. 「이 숫자가 언제 것인가」가 대시보드를 보는 사람의
     첫 질문이므로 화면 B 의 제목줄에 붙인다.
     조회에 실패하면 빈 문자열이다 — 있으면 좋고 없어도 되는 정보다.
     """
     try:
-        out = warehouse.query(_load_time_sql(where_phys=phys))
+        out = warehouse.query(*_load_time_sql(where_phys=phys))
         rows = out["rows"]
         return str(rows[0][1]) if rows and rows[0][1] else ""
     except Exception:      # noqa: BLE001
@@ -85,7 +76,7 @@ def _load_times() -> dict[str, str]:
     if not entries:
         return {}
     try:
-        out = warehouse.query(_load_time_sql())
+        out = warehouse.query(*_load_time_sql())
     except Exception:      # noqa: BLE001 — 통째로 실패하면 하나씩 물어본다
         return {mid: _last_load(phys) for mid, phys in entries}
     # 결과는 물리명 기준이라 모델 id 로 되돌린다. 카탈로그에 있어도 manifest 에
@@ -208,17 +199,13 @@ def assets() -> dict[str, Any]:
     by_ds, _ = _model_index()
     times = _load_times()
 
-    dash_raw = client.dashboards()
-    chart_raw = client.charts()
+    dashes, chart_raw = client.mine(client.dashboards(), client.charts())
+    dash_raw = [d for d, _ in dashes]
     fav_d = client.favorites("dashboard", [d["id"] for d in dash_raw])
     fav_c = client.favorites("chart", [c["id"] for c in chart_raw])
 
     dashboards_out = []
-    for d in dash_raw:
-        try:
-            ds = client.dashboard_datasets(d["id"])
-        except Exception:      # noqa: BLE001 — 목록이 통째로 죽는 것보다 낫다
-            ds = []
+    for d, ds in dashes:
         models = _dataset_models(ds, by_ds, times=times)
         stale = [m["name"] for m in models if m.get("stale")]
         dashboards_out.append({
@@ -463,8 +450,7 @@ def _fmt_temporal(rows: list[list[Any]], cols: list[str],
     서버가 한 번에 맞춘다. 시간대는 플랫폼 설정(Asia/Seoul)을 따른다.
     """
     import datetime
-    import os
-    tz = os.environ.get("DATAMATES_DUCKDB_TIMEZONE", "Asia/Seoul")
+    tz = TIMEZONE
     try:
         from zoneinfo import ZoneInfo
         zone = ZoneInfo(tz)
@@ -531,6 +517,7 @@ def build_save(body: dict[str, Any]) -> dict[str, Any]:
     title = (body.get("newDashboardTitle") or "").strip()
     if title:
         dash_id = client.create_dashboard(title)
+        client.note_dashboard(dash_id)
 
     chart_id = client.create_chart(
         name, ds_id, params, [int(dash_id)] if dash_id else None,

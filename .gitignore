@@ -43,17 +43,13 @@ docs/BRANCHING.md
 
 # scripts/ 는 로컬 도구다. 이관·점검처럼 한 번 쓰고 마는 개인 용도가 대부분이라
 # 저장소에 남기지 않는다 (scripts/demo 도 여기 포함된다).
-#
-# 예외는 bootstrap_catalog.sh 하나다. README 설치 절차의 4번과 SETUP·compose 주석이
-# 이걸 부르므로, 저장소를 새로 받은 사람 손에 반드시 있어야 한다.
 scripts/*
-!scripts/bootstrap_catalog.sh
+
+# 비밀값(Databricks 토큰, 공공 API 키). compose 는 --env-file .env 로, env.sh 는 직접 읽는다.
+.env
 
 # 손으로 만든 백업 묶음
 *.tgz
 
 # 로컬 전용 설정 (권한 허용 목록 등) — 사람마다 다르다
 .claude/settings.local.json
-
-# 비밀값(토큰·비밀번호·API 키). 공개 저장소에 올라가면 안 된다
-.env

@@ -1,0 +1,36 @@
+# 서울 아파트 실거래가. 국토교통부 매매·전월세 실거래 자료를 받아 거래량·가격·전세가율을 낸다.
+#   bronze  데이터 수집이 넣은 원본 문자열(models/_ingested__sources.yml 은 Data Mates 가 쓴다)
+#   silver  타입을 입히고 중복을 뺀 거래·계약, 매매와 전월세를 단지 단위로 이은 중간 모델
+#   gold    분석용 마트
+#   ops     Elementary 실행 이력과 테스트 실패 행
+name: seoul_apt
+version: "1.0"
+config-version: 2
+profile: seoul_apt
+model-paths: ["models"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+
+vars:
+  # 신고 기한이 계약 뒤 30일이라 최근 달은 덜 찬 자료다. 이번 달과 지난달을 «잠정» 으로 표시한다.
+  provisional_months: 2
+  # 월세를 전세로 환산할 때 쓰는 전월세전환율(%).
+  jeonse_conversion_rate: 5.5
+  # 전세가율을 낼 때 되돌아볼 개월 수. 중위값은 나중에 합칠 수 없어 기간마다 미리 계산한다.
+  gap_windows: [6, 12, 24]
+  # 매매·전세가 각각 이보다 적은 단지는 전세가율에서 뺀다.
+  gap_min_samples: 3
+
+models:
+  seoul_apt:
+    +materialized: table
+    marts:
+      +schema: gold
+  elementary:
+    +schema: ops
+
+data_tests:
+  +schema: ops
+
+flags:
+  require_explicit_package_overrides_for_builtin_materializations: false

@@ -1,11 +1,11 @@
 # Data Mates — 스택 전체가 쓰는 **단일 이미지**.
 #
-#   docker build -f docker/datamates/Dockerfile -t zisu17/datamates:1.0.0 .
+#   docker build -f docker/datamates/Dockerfile -t zisu17/datamates:2.0.0 .
 #
 # 컨텍스트가 저장소 루트다(requirements 파일 두 개를 읽어야 한다). 그래서 -f 로 지정한다.
 #
 # 이미지 하나를 세 서비스가 서로 다른 command 로 실행한다 — Airflow, Data Mates,
-# Superset. 받을 것이 하나뿐이고, 세 서비스의 dbt·DuckDB 버전이 구조적으로 어긋날 수 없다.
+# Superset. 받을 것이 하나뿐이고, 세 서비스의 dbt·드라이버 버전이 구조적으로 어긋날 수 없다.
 #
 #   airflow    (기본 ENTRYPOINT) standalone
 #   datamates  /opt/datamates-venv/bin/uvicorn ...
@@ -25,9 +25,13 @@
 # 세 쪽이 서로를 import 하지 않고 프로세스로만 갈라져 있으므로 잃는 것은 없다.
 #
 #   (base)               Airflow 3.2.2
-#   /opt/dbt-venv        dbt-core · dbt-duckdb · Elementary
-#   /opt/datamates-venv  FastAPI · DuckDB(DuckLake) · psycopg · sqlglot
-#   /opt/superset-venv   Superset · duckdb-engine · psycopg2
+#   /opt/dbt-venv        dbt-core · dbt-databricks · Elementary
+#   /opt/datamates-venv  FastAPI · databricks-sql-connector · psycopg · sqlglot
+#   /opt/superset-venv   Superset · databricks-sqlalchemy(1.x, SQLAlchemy 1.4 용) · psycopg2
+#   /opt/t2s-venv        t2s(지표 미리보기) · databricks-sqlalchemy(2.x)
+#
+# Databricks 드라이버가 Superset 만 다른 줄(1.x)인 것도 같은 이유다 — Superset 5.0.0 이
+# SQLAlchemy 1.4 에 묶여 있다. venv 가 갈라져 있어 서로 부딪히지 않는다.
 # ---------------------------------------------------------------------------
 
 # === 빌더 =================================================================
@@ -76,9 +80,9 @@ RUN apt-get update \
       procps \
       libpq5 \
  && rm -rf /var/lib/apt/lists/* \
- && mkdir -p /opt/dbt-venv /opt/datamates-venv \
+ && mkdir -p /opt/dbt-venv /opt/datamates-venv /opt/t2s-venv \
              /opt/datamates/runs /opt/superset/pythonpath \
- && chown airflow:root /opt/dbt-venv /opt/datamates-venv \
+ && chown airflow:root /opt/dbt-venv /opt/datamates-venv /opt/t2s-venv \
                        /opt/datamates/runs /opt/superset/pythonpath
 
 # 빌더에서 만든 Superset venv 를 그대로 가져온다.
@@ -90,19 +94,13 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONDONTWRITEBYTECODE=1
 
 # --- dbt ------------------------------------------------------------------
+# dbt-databricks 1.13.x 가 dbt-core 1.12.0 에 맞는 줄이다(dbt-core>=1.11.2,<1.12.8).
 RUN python -m venv /opt/dbt-venv \
  && /opt/dbt-venv/bin/pip install --upgrade pip \
  && /opt/dbt-venv/bin/pip install \
       "dbt-core==1.12.0" \
-      "dbt-duckdb==1.11.0" \
-      "duckdb==1.5.5" \
-      "elementary-data==0.25.1" \
- # DuckDB 확장은 런타임에 자동 설치되지만, 그러려면 컨테이너에서 인터넷이 나가야 한다.
- # 빌드 때 미리 받아 두면 오프라인에서도 첫 태스크가 뜬다.
- && /opt/dbt-venv/bin/python -c "\
-import duckdb; c = duckdb.connect(); \
-c.execute('INSTALL ducklake'); c.execute('INSTALL postgres'); c.execute('INSTALL httpfs'); \
-print('duckdb', duckdb.__version__, '확장 설치 완료')" \
+      "dbt-databricks==1.13.1" \
+      "elementary-data[databricks]==0.25.1" \
  # 런타임에는 패키지 설치 도구가 필요 없다. 같은 레이어에서 제거해야
  # Docker 이미지의 이전 레이어에도 pip 파일이 남지 않는다.
  && /opt/dbt-venv/bin/python -m pip uninstall -y pip \
@@ -118,21 +116,32 @@ COPY datamates/requirements.txt /tmp/requirements-app.txt
 RUN python -m venv /opt/datamates-venv \
  && /opt/datamates-venv/bin/pip install --upgrade pip \
  && /opt/datamates-venv/bin/pip install -r /tmp/requirements-app.txt \
- # DuckDB 확장을 빌드할 때 설치해 런타임 다운로드와 첫 조회 지연을 방지한다.
- # ducklake·postgres는 카탈로그 연결에, httpfs는 s3:// 조회에 사용한다.
- && /opt/datamates-venv/bin/python -c "import duckdb; c = duckdb.connect(); \
-c.execute('INSTALL ducklake'); c.execute('INSTALL postgres'); c.execute('INSTALL httpfs'); \
-c.execute('LOAD ducklake'); c.execute('LOAD httpfs')" \
  && /opt/datamates-venv/bin/python -m pip uninstall -y pip \
  && find /opt/datamates-venv -type d -name __pycache__ -prune -exec rm -rf '{}' + \
- # 세 venv 가 실제로 살아 있는지 빌드 중 한 번에 확인한다. DuckDB 는 앱과 Superset 에
- # 같은 버전이어야 한다 — 다르면 같은 테이블에서 타임존·소수 정밀도가 어긋난다.
+ # 세 venv 가 실제로 살아 있는지 빌드 중 한 번에 확인한다. 앱과 Superset 의 커넥터는
+ # 같은 버전이어야 한다 — 다르면 같은 테이블의 값이 두 화면에서 다르게 읽힐 수 있다.
  && /opt/datamates-venv/bin/python -c \
-      'import fastapi, uvicorn, psycopg, pyarrow, duckdb, sqlglot, ruamel.yaml' \
+      'import fastapi, uvicorn, psycopg, pyarrow, databricks.sql, sqlglot, ruamel.yaml' \
  && /opt/superset-venv/bin/python -c \
-      'import superset, duckdb_engine, psycopg2, duckdb; print("superset venv OK")' \
- && test "$(/opt/datamates-venv/bin/python -c 'import duckdb;print(duckdb.__version__)')" \
-       = "$(/opt/superset-venv/bin/python -c 'import duckdb;print(duckdb.__version__)')"
+      'import superset, databricks.sqlalchemy, psycopg2; print("superset venv OK")' \
+ && test "$(/opt/datamates-venv/bin/python -c 'import importlib.metadata as m;print(m.version("databricks-sql-connector"))')" \
+       = "$(/opt/superset-venv/bin/python -c 'import importlib.metadata as m;print(m.version("databricks-sql-connector"))')"
+
+# --- t2s (메타 관리 «시맨틱 탐색» 의 지표 값 미리보기) ------------------------
+# 앱이 서브프로세스로 부른다(dbt 와 같은 방식). 따로 두는 이유: t2s 는 sqlglot 을 자기가
+# 테스트한 버전으로 고정하고(30.25.0), 앱은 다른 버전을 쓴다. git 없이 받으려고 커밋 묶음을
+# 받는다. 올릴 때는 커밋을 바꾸고 t2s 쪽 전체 점검을 다시 돈다.
+ARG T2S_REF=084632734463fbcbd67e13515d6bf2253a044675
+RUN python -m venv /opt/t2s-venv \
+ && /opt/t2s-venv/bin/pip install --upgrade pip \
+ && /opt/t2s-venv/bin/pip install \
+      "t2s @ https://github.com/zisu17/text2sql-plugin/archive/${T2S_REF}.tar.gz" \
+      "databricks-sqlalchemy==2.0.10" \
+      "databricks-sql-connector==4.11.0" \
+ && /opt/t2s-venv/bin/python -m pip uninstall -y pip \
+ && find /opt/t2s-venv -type d -name __pycache__ -prune -exec rm -rf '{}' + \
+ && /opt/t2s-venv/bin/t2s --help > /dev/null \
+ && /opt/t2s-venv/bin/python -c 'import databricks.sqlalchemy'
 
 # 컨테이너 안에서의 경로. 각 값의 의미는 datamates/app/config.py 에 적혀 있다.
 #
@@ -141,6 +150,7 @@ c.execute('LOAD ducklake'); c.execute('LOAD httpfs')" \
 ENV DBT_BIN=/opt/dbt-venv/bin/dbt \
     EDR_BIN=/opt/dbt-venv/bin/edr \
     DATAMATES_DBT_BIN=/opt/dbt-venv/bin/dbt \
+    DATAMATES_T2S_BIN=/opt/t2s-venv/bin/t2s \
     PYTHONPATH=/opt/project \
     DO_NOT_TRACK=1
 

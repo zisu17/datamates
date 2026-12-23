@@ -1,0 +1,66 @@
+{
+ "checked_at": "2026-12-17 11:50:50",
+ "versions": {
+  "python": "3.11.6",
+  "databricks-sql-connector": "4.9.0",
+  "databricks-sqlalchemy": "2.0.10",
+  "sqlalchemy": "2.1.10",
+  "pyarrow": "26.0.1"
+ },
+ "results": [
+  {
+   "no": "1",
+   "name": "접속 토큰으로 SQL 창고에 붙는가",
+   "status": "예",
+   "detail": "사용자 s.zisu0417@gmail.com"
+  },
+  {
+   "no": "2",
+   "name": "새 카탈로그를 만들 수 있는가",
+   "status": "예",
+   "detail": "만들고 지움. 기본 카탈로그 workspace, 보이는 카탈로그 ['samples', 'system', 'workspace']"
+  },
+  {
+   "no": "4",
+   "name": "SQLAlchemy 로 컬럼·설명·PK·FK 가 읽히는가",
+   "status": "예",
+   "detail": "안 된 것: 없음. 읽힌 타입 {'id': 'VARCHAR', 'parent_id': 'VARCHAR', 'ts': 'DATETIME', 'amount': 'NUMERIC(12, 2)'}, Databricks 식 이름 {'id': 'STRING', 'parent_id': 'STRING', 'ts': 'TIMESTAMP_NTZ', 'amount': 'DECIMAL(12, 2)'}. information_schema 제약 3건(기대 3)"
+  },
+  {
+   "no": "5",
+   "name": "볼륨 업로드 → read_files → INSERT BY NAME 이 되는가",
+   "status": "예",
+   "detail": "{\"볼륨 만들기\": \"예\", \"PUT 으로 올리기\": \"예\", \"read_files 로 테이블 만들기\": \"예\", \"NULL 과 빈 문자열 구분\": \"예\", \"INSERT BY NAME\": \"예\", \"DESCRIBE DETAIL\": \"예 — 파일 2개, 2620바이트\", \"DESCRIBE HISTORY\": \"예 — 판본 4개\", \"last_altered\": \"예 — 2026-12-17 02:50:29.776000+00:00\"}"
+  },
+  {
+   "no": "6",
+   "name": "계보·쿼리 이력 시스템 테이블이 조회되는가",
+   "status": "예",
+   "detail": "{\"system.access.table_lineage\": \"조회됨\", \"system.access.column_lineage\": \"조회됨\", \"system.query.history\": \"조회됨\", \"방금 만든 p0_derived 의 계보\": \"0건 (기록이 늦게 들어올 수 있다. 0건이면 1시간 뒤 다시 본다)\"}"
+  },
+  {
+   "no": "7",
+   "name": "SELECT 만 가진 전용 계정을 만들 수 있는가",
+   "status": "확인 필요",
+   "detail": "서비스 주체 목록 API 가 HTTP 403 를 돌려줌. 화면에서 직접 확인한다"
+  },
+  {
+   "no": "문법",
+   "name": "설계가 가정한 SQL 동작이 맞는가",
+   "status": "예",
+   "detail": "{\"정수 3/2 = 1.5\": \"예\", \"LIKE 는 대소문자를 가린다\": \"예\", \"큰따옴표는 문자열이다\": \"예\", \"달력 일수 DATEDIFF = 2\": \"예\", \"FILTER (WHERE)\": \"예\", \"TIMESTAMP_NTZ 는 시간대가 없다\": \"예\", \"자리표시 ?\": \"예\", \"자리표시 :이름\": \"예\", \"STATEMENT_TIMEOUT 설정\": \"예\"}"
+  },
+  {
+   "no": "읽기전용",
+   "name": "'Restricted query' 토큰은 읽기만 되는가",
+   "status": "예",
+   "detail": "{\"읽기\": \"예\", \"테이블 만들기\": \"거절됨\", \"행 넣기\": \"거절됨\", \"행 지우기\": \"거절됨\", \"테이블 지우기\": \"거절됨\", \"쓰기 뒤 행 수 그대로\": \"예\"}"
+  },
+  {
+   "no": "9",
+   "name": "응답 시간",
+   "status": "측정",
+   "detail": "{\"first_connect_and_query_s\": 2.27, \"warm_select1_median_s\": 0.264, \"count_s\": 0.371, \"preview_s\": 0.518} — 창고를 멈춘 뒤 다시 돌리면 첫 값이 깨어나는 시간이다"
+  }
+ ]
+}

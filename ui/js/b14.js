@@ -139,7 +139,7 @@ async function qLoad(force) {
     QUAL.error = e.message || '품질 현황을 불러오지 못했습니다.';
   } finally {
     QUAL.loading = false;
-    if (S.page === 'quality') render();
+    if (S.page === 'quality' || S.page === 'home') render();   // 홈 카드가 통과율을 쓴다
   }
 }
 
@@ -292,25 +292,11 @@ const qic = (n, px, w) => `<svg class="ic" width="${px}" height="${px}" viewBox=
 const qn = (v) => (v == null || v === '' ? '—' : Number(v).toLocaleString('ko-KR'));
 const qpct = (v, d) => (v == null ? '—' : Number(v).toFixed(d == null ? 1 : d) + '%');
 
-/* 점수 색 — 70/90 경계. **이 화면에서 빨강·주황은 실패·경고 하나만 뜻한다.**
-
-   원본 디자인은 기준을 넘긴 점수에 순위별 차트 팔레트를 돌려 썼다
-   (scoreColor(v, i) → --w-chart-(i+1)). 그 목업에는 실패가 하나도 없어서 무지개가
-   «범주 팔레트» 로 읽혔지만, 실제로 실패·경고가 생기면 그 팔레트가 상태 색과
-   부딪힌다 — 팔레트 2번이 주황(경고 색), 6번이 핑크 rgb(255,45,85) 로 실패 색
-   rgb(255,56,60) 과 구분되지 않는다. 통과율 100% 인 모델이 목록 여섯째 줄에
-   있다는 이유만으로 빨갛게 나왔다. 그래서 순위 색을 쓰지 않는다.
-
-     qsc(v)   막대·미터 — 기준 미달만 색으로 말하고, 넘기면 accent 하나로
-     qscT(v)  숫자 글자 — 넘기면 색을 아예 쓰지 않는다(본문 색). 100% 를 파랗게
-              칠하면 «파랑 = 좋다» 와 «파랑 = 누를 수 있다» 가 한 화면에서 겹친다.
-
-   범주 팔레트(--w-chart-*)는 상태와 무관한 구성 비율에만 쓴다 — 「검증 유형별
-   오류 행 구성」 처럼 모든 조각이 이미 오류라 색이 심각도를 오해시킬 수 없는 자리. */
-const qsc = (v) => (v == null ? 'var(--w-text-3)' : v < 70 ? 'var(--w-danger)'
-  : v < 90 ? 'var(--w-warning)' : 'var(--w-chart-1)');
-const qscT = (v) => (v == null ? 'var(--w-text-3)' : v < 70 ? 'var(--w-danger)'
-  : v < 90 ? 'var(--w-warning)' : 'var(--w-text)');
+/* 점수 색 — 기준(90%)에 못 미친 것만 주황으로 말하고, 넘긴 것은 회색 막대·본문 색 숫자다.
+   순위별로 차트 팔레트를 돌려 쓰지 않는다 — 통과율 100% 인 모델이 목록 여섯째 줄에 있다는
+   이유만으로 실패 색처럼 보인다. 범주 팔레트(--w-chart-*)는 상태와 무관한 구성 비율에만 쓴다. */
+const qsc = (v) => (v != null && v < 90 ? 'var(--w-warning-dot)' : '#98A2B3');
+const qscT = (v) => (v == null ? 'var(--w-text-3)' : v < 90 ? 'var(--w-warning)' : 'var(--w-text-strong)');
 
 function qBadgeHtml(status) {
   const c = QST[status] || QST['미실행'];
@@ -356,33 +342,23 @@ function qBtn(label, kind, onclick, o) {
 }
 
 /* 기간 세그먼트 — 대시보드·리포트가 같은 것을 쓴다 */
-function qPeriodTabs() {
-  const t = el('<div class="wc-tabs wc-tabs--segment"></div>');
-  Object.keys(QDAYS).forEach(p => {
-    const b = el(`<button type="button" class="wc-tab ${S.qPeriod === p ? 'is-active' : ''}">${p}</button>`);
-    b.onclick = () => { S.qPeriod = p; qLoad(true); render(); };
-    t.appendChild(b);
-  });
-  return t;
-}
+const qPeriodTabs = () => segCtl('기간', Object.keys(QDAYS).map(p => [p]), S.qPeriod,
+  p => { S.qPeriod = p; qLoad(true); render(); });
 
 function qKpi(label, value, sub, o) {
   const t = (o && o.tone) ? ` style="color:${o.tone}"` : '';
   const st = (o && o.subTone) ? ` style="color:${o.subTone}"` : '';
-  const c = el(`<div class="wc-card"${o && o.go ? ' style="cursor:pointer"' : ''}>
-    <div class="wc-card__body q-kpi">
-      <div class="w-caption">${esc(label)}</div>
-      <div class="w-display"${t}>${esc(value)}</div>
-      <div class="w-sm ${o && o.subTone ? '' : 'w-text-3'}"${st}>${esc(sub || '')}</div>
-    </div></div>`);
+  const c = el(`<${o && o.go ? 'button' : 'div'} class="kpi ${o && o.go ? 'act' : ''}">
+    <span class="kpi-l">${esc(label)}</span><span class="kpi-v"${t}>${esc(value)}</span>
+    <span class="kpi-s"${st}>${esc(sub || '')}</span></${o && o.go ? 'button' : 'div'}>`);
   if (o && o.go) c.onclick = o.go;
   return c;
 }
 
 function qCard(title, sub, right) {
   const c = el(`<div class="wc-card">
-    <div class="wc-card__head"><div><div class="wc-card__title">${esc(title)}</div>
-      ${sub ? `<div class="wc-card__sub">${esc(sub)}</div>` : ''}</div></div>
+    <div class="wc-card__head"><div class="q-cardt"><h2 class="wc-card__title">${esc(title)}</h2>
+      ${sub ? `<span class="wc-card__sub">${esc(sub)}</span>` : ''}</div></div>
     <div class="wc-card__body"></div></div>`);
   if (right) $('.wc-card__head', c).appendChild(right);
   return c;
@@ -422,79 +398,14 @@ const qMeter = (w, color, h) =>
      <div style="height:100%;border-radius:${(h || 6) / 2}px;width:${w}%;background:${color}"></div></div>`;
 
 /* ============================================================
-   4. 사이드바
-   ============================================================
-   접기·펼치기와 폭 조절은 데이터 모델·파이프라인의 좌측 패널(.mod-l)과 **같은
-   상태를 쓴다** — S.leftOpen · S.leftW. 값을 따로 두면 메뉴를 오갈 때 왼쪽 경계가
-   어긋나고 접힌 상태도 갈린다(app.css 의 «좌측 패널 폭 통일» 절과 같은 판단).
-   그래서 여기서 접으면 데이터 모델에서도 접혀 있고, 폭을 끌면 그쪽도 함께 넓어진다.
-
-   접힌 모양은 DS 의 .wc-sidebar--collapsed 를 그대로 쓴다(라벨·개수·그룹 라벨을
-   감추고 아이콘을 가운데로). 폭만 앱의 레일 폭(--rail-w)으로 맞춘다. */
+   4. 서비스 메뉴
+   ============================================================ */
 function qSidebar() {
-  const gs = qGroups();
-  const targets = QRULES.filter(t => t.active).length;
-  const count = { rules: gs.length, runs: targets };
+  const count = { rules: qGroups().length, runs: QRULES.filter(t => t.active).length };
   const cur = QNAV_PARENT[S.qView] || S.qView;
-  const open = S.leftOpen;
-
-  /* 접힘 아이콘은 햄버거다 — 데이터 모델 사이드바와 같은 규약(b51 의 mLTgl).
-     접힌 레일에서 왼쪽 화살표(chevl)의 반대인 오른쪽 화살표(chev)를 쓰면 «다음으로
-     넘어간다» 로 읽힌다. 햄버거는 «가려진 메뉴를 펼친다» 를 뜻한다. */
-  const s = el(`<aside class="wc-sidebar q-side ${open ? '' : 'wc-sidebar--collapsed'}"${open ? ` style="width:${S.leftW}px"` : ''}>
-    <div class="q-sidehead">
-      <span class="b6 t13">데이터 품질</span>
-      <button class="iconbtn sp" id="qSideTgl" title="${open ? '데이터 품질 접기' : '데이터 품질 펼치기'}">${ic14(open ? 'chevl' : 'menu')}</button>
-    </div>
-    <div class="wc-sidebar__body"></div>
-    ${open ? '<div class="grip l" id="qGripL" title="폭 조절"></div>' : ''}</aside>`);
-
-  const body = $('.wc-sidebar__body', s);
-  QNAV.forEach(sec => {
-    body.appendChild(el(`<div class="wc-sidebar__group">${esc(sec.group)}</div>`));
-    sec.items.forEach(it => {
-      /* 접혔을 때는 아이콘만 남으므로 title 이 유일한 이름표다 */
-      const b = el(`<button type="button" class="wc-sidebar__item ${cur === it.view ? 'is-active' : ''}"
-        title="${esc(it.label)}">
-        <span class="wc-sidebar__icon">${ic(it.icon)}</span>
-        <span class="wc-sidebar__label">${esc(it.label)}</span>
-        ${count[it.view] != null ? `<span class="wc-sidebar__count">${count[it.view]}</span>` : ''}</button>`);
-      b.onclick = () => { S.qView = it.view; render(); };
-      body.appendChild(b);
-    });
-  });
-
-  $('#qSideTgl', s).onclick = () => { S.leftOpen = !S.leftOpen; render(); };
-  qWireGrip(s);
-  return s;
-}
-
-/* 폭 조절 — b03 의 wireGrips 와 같은 방식이다(누르고 끌어 놓으면 렌더).
-   그쪽 함수를 그대로 부르지 않는 이유는 #gripL 하나만 찾도록 되어 있어서,
-   품질 화면에서 부르면 캔버스 전용 처리(drawEdges)까지 따라오기 때문이다. */
-function qWireGrip(aside) {
-  const g = $('.grip.l', aside);
-  if (!g) return;
-  g.onmousedown = (ev) => {
-    ev.preventDefault();
-    g.classList.add('on');
-    const prev = aside.style.transition;
-    aside.style.transition = 'none';          // 끄는 동안 폭이 뒤따라오면 손과 어긋난다
-    const move = (e) => {
-      const r = aside.getBoundingClientRect();
-      S.leftW = Math.max(176, Math.min(360, e.clientX - r.left));
-      aside.style.width = S.leftW + 'px';
-    };
-    const up = () => {
-      g.classList.remove('on');
-      aside.style.transition = prev;
-      document.removeEventListener('mousemove', move);
-      document.removeEventListener('mouseup', up);
-      render();
-    };
-    document.addEventListener('mousemove', move);
-    document.addEventListener('mouseup', up);
-  };
+  return svcNav({ label: '규칙 등록', go: () => qFormOpen() }, QNAV.map(sec => [sec.group, sec.items.map(it => (
+    { label: it.label, icon: it.icon, n: count[it.view], on: cur === it.view,
+      go: () => { S.qView = it.view; render(); } }))]));
 }
 
 /* ============================================================
@@ -502,7 +413,6 @@ function qWireGrip(aside) {
    ============================================================ */
 function qDashView(main) {
   qLoad();
-  const gs = qGroups();
   const d = QUAL.dash;
   const all = QRULES;
   const models = [...new Set(all.map(t => t.model))].filter(m => byId(m));
@@ -519,9 +429,7 @@ function qDashView(main) {
 
   if (QUAL.error) body.appendChild(el(`<div class="note err">${ic('xc')}<span>${esc(QUAL.error)}</span></div>`));
 
-  /* ── KPI 4장 ── */
-
-  const kp = el('<div class="q-grid4"></div>');
+  const kp = el('<div class="kpis"></div>');
   const measured = d ? d.measured : null;
   kp.appendChild(qKpi('검증 통과율',
     // 잰 규칙이 하나도 없으면 100% 가 아니라 «모름» 이다.
@@ -531,8 +439,6 @@ function qDashView(main) {
           : `규칙 ${d.ruleTotal}개 전부 측정`)
       : '불러오는 중…',
     { tone: qscT(d ? d.score : null) }));
-  kp.appendChild(qKpi('검증 대상 모델', qn(models.length),
-    noRule ? `검증 미적용 ${noRule}개` : '모든 모델에 규칙이 걸려 있습니다'));
   kp.appendChild(qKpi('실패 규칙', qn(d ? d.errCount : 0),
     `경고 ${d ? d.warnCount : 0}건`,
     /* 색은 있을 때만 — 0 을 빨갛게 칠하면 문제가 없는데도 문제로 읽힌다(오류 행 카드와 같은 규칙) */
@@ -543,21 +449,69 @@ function qDashView(main) {
     `규칙 ${d ? d.errRuleCount : 0}건에서 검출`,
     { tone: (d && d.errRows) ? 'var(--w-danger)' : null,
       go: () => { S.qView = 'runs'; S.qResTab = '실패'; render(); } }));
+  kp.appendChild(qKpi('검증 대상 모델', qn(models.length),
+    noRule ? `검증 미적용 ${noRule}개` : '모든 모델에 규칙 적용됨'));
+  /* 마지막으로 검사가 돈 시각 — 이력이 없으면 모른다고 말한다 */
+  const last = (QUAL.tests || []).reduce((a, t) => (t.lastRunAt > a ? t.lastRunAt : a), '');
+  kp.appendChild(qKpi('최근 검증', last ? hhmm(last) : '—', last ? fmtDT(last).slice(0, 10) : '검사 이력 없음'));
   body.appendChild(kp);
 
-  /* ── 통과율 추이 + 지표별 점수 ── */
-  const r1 = el('<div class="q-grid21"></div>');
-  r1.appendChild(qTrendCard());
-  r1.appendChild(qMetricCard(all));
-  body.appendChild(r1);
+  body.appendChild(qRecentFail());
 
-  /* ── 모델별 통과율 + 실패 상위 규칙 ── */
-  const r2 = el('<div class="q-grid12"></div>');
-  r2.appendChild(qModelCard(all));
-  r2.appendChild(qTopFailCard(gs));
-  body.appendChild(r2);
+  /* 통과율 추이 · 지표별 점수 · 모델별 통과율을 한 판에 나란히 둔다 */
+  const r = el('<div class="wc-card q-tri"></div>');
+  [qTrendCard(), qMetricCard(all), qModelCard(all)].forEach(c => r.appendChild(c));
+  body.appendChild(r);
 }
 
+/* 최근 실패 — 실패·경고인 적용 대상을 한 줄씩. 규칙 묶음이 아니라 대상 단위인 이유는
+   «어느 테이블의 어느 컬럼이 지금 틀렸나» 를 찾는 자리이기 때문이다. */
+function qRecentFail() {
+  const bad = QRULES.filter(t => ['실패', '경고'].includes(qTgtStatus(t)))
+    .map(t => ({ t, st: qTgtStatus(t), at: (qHist(t.id) || {}).lastRunAt || '' }));
+  const f = S.qFailF || '전체', dim = S.qFailDim || '전체', byRows = S.qFailSort === 'rows';
+  const set = (k, v) => { S[k] = v; render(); };
+  const inDim = bad.filter(x => dim === '전체' || QMETRIC[x.t.type] === dim);
+  const n = (s) => inDim.filter(x => x.st === s).length;
+  const rows = inDim.filter(x => f === '전체' || x.st === f)
+    .sort((a, b) => (byRows ? (b.t.cnt || 0) - (a.t.cnt || 0) : b.at.localeCompare(a.at)));
+
+  const c = el('<section class="wc-card"><div class="wc-card__head q-failh"><h2 class="wc-card__title">최근 실패</h2></div></section>');
+  const h = $('.q-failh', c);
+  if (bad.length) {
+    h.appendChild(fChips('검증 상태', [['전체', inDim.length], ['실패', n('실패'), 'err'], ['경고', n('경고'), 'warn']],
+      f, v => set('qFailF', v)));
+    const sel = el(`<select class="sel" aria-label="품질지표"><option value="전체">품질지표 전체</option>${
+      QMETRICS.map(m => `<option ${m === dim ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>`);
+    sel.onchange = () => set('qFailDim', sel.value);
+    h.appendChild(sel);
+    h.appendChild(segCtl('정렬', [['at', '최근 순'], ['rows', '오류 행 순']], byRows ? 'rows' : 'at', v => set('qFailSort', v)));
+  }
+  h.appendChild(qBtn('전체 보기', 'text', () => { S.qView = 'rules'; S.qStatus = '전체'; S.qPage = 1; render(); }, { size: 'sm' }));
+
+  if (!rows.length) {
+    const e = el(`<div class="empty" style="padding:32px">${ic('shield')}<span class="empty-t">${
+      bad.length ? '조건에 맞는 규칙이 없습니다.' : '실패·경고 규칙이 없습니다.'}</span></div>`);
+    if (bad.length) e.appendChild(qBtn('필터 초기화', 'secondary', () => { S.qFailF = S.qFailDim = '전체'; render(); }));
+    c.appendChild(e);
+    return c;
+  }
+  const t = qTable([{ label: '규칙' }, { label: '대상' }, { label: '검증 유형', w: 150 }, { label: '오류 행', w: 100, num: true },
+    { label: '실행 시각', w: 180 }, { label: '상태', w: 100 }], 'comfortable', true);
+  t.classList.add('q-flushtable');
+  rows.slice(0, 8).forEach(({ t: x, st, at }) => {
+    const d = byId(x.model);
+    const tr = el(`<tr style="cursor:pointer"><td><button class="q-two"><b>${esc(x.name)}</b><span>${esc(x.id)}</span></button></td>
+      <td><span class="q-two"><b>${esc(d ? d.name : x.model)}</b><span class="${x.col ? 'mono' : ''}">${esc(x.col || '(모델 전체)')}</span></span></td>
+      <td class="w-text-2">${esc((QTYPES[x.type] || {}).label || x.type)}</td>
+      <td class="wc-table__num" style="font-weight:500">${qn(x.cnt)}</td>
+      <td class="w-num w-text-2">${esc(at ? fmtDT(at).slice(5) : '—')}</td><td>${qBadgeHtml(st)}</td></tr>`);
+    tr.onclick = () => { qOpenRule(x.id); render(); };
+    qBody(t).appendChild(tr);
+  });
+  c.appendChild(t);
+  return c;
+}
 
 function qTrendCard() {
   const c = qCard('검증 통과율 추이', `${S.qPeriod} · 일자별`);
@@ -566,14 +520,14 @@ function qTrendCard() {
   if (items == null) {
     b.appendChild(el(QUAL.loading
       ? `<div class="empty" style="padding:34px">${ic('clock')}<span>이력을 불러오는 중…</span></div>`
-      : `<div class="empty" style="padding:34px">${ic('info')}<span class="empty-t">검사 이력을 읽을 수 없습니다.</span>
-           <span>실행 이력은 저장소(Elementary)에 쌓입니다.</span></div>`));
+      : `<div class="empty" style="padding:34px">${ic('info')}<span class="empty-t">검사 이력을 조회할 수 없습니다.</span>
+           <span>실행 이력은 Elementary 저장소에 기록됩니다.</span></div>`));
     return c;
   }
   if (!items.length) {
     b.appendChild(el(`<div class="empty" style="padding:34px">${ic('info')}
-      <span class="empty-t">아직 검사 이력이 없습니다.</span>
-      <span>파이프라인을 한 번 실행하면 이 자리에 쌓입니다.</span></div>`));
+      <span class="empty-t">검사 이력이 없습니다.</span>
+      <span>파이프라인 실행 후 표시됩니다.</span></div>`));
     return c;
   }
   b.appendChild(qTrendPlot(items));
@@ -600,11 +554,8 @@ function qTrendPlot(items) {
   const yOf = (v) => (100 - (v - lo) / (100 - lo) * 100);
 
   const pts = items.map((x, i) => ({ x: xOf(x.date), y: yOf(vals[i]), v: vals[i], d: x }));
-  const first = pts[0], last = pts[pts.length - 1];
+  const last = pts[pts.length - 1], before = pts[pts.length - 2];
   const poly = pts.map(p => `${p.x.toFixed(3)},${p.y.toFixed(3)}`).join(' ');
-  /* 면은 선 아래를 채운다 — 첫 점에서 바닥으로 내려가고 마지막 점에서 바닥으로 올라온다 */
-  const areaPts = `${first.x},100 ${poly} ${last.x},100`;
-
   const mid = Math.round((lo + 100) / 2);
   const dt = (v) => String(v || '').slice(5).replace('-', '.');
 
@@ -615,8 +566,7 @@ function qTrendPlot(items) {
     <div class="q-trend-plot">
       <div class="q-trend-grid">${TICKS.map(t => `<i style="top:${t[0]}%"></i>`).join('')}</div>
       <svg class="q-trend-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-        <polygon points="${areaPts}" fill="var(--w-chart-1)" fill-opacity="0.1"></polygon>
-        <polyline points="${poly}" fill="none" stroke="var(--w-chart-1)" stroke-width="2"
+        <polyline points="${poly}" fill="none" stroke="var(--dm-svc)" stroke-width="2"
                   stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"></polyline>
       </svg>
       <div class="q-trend-dots"></div>
@@ -629,16 +579,16 @@ function qTrendPlot(items) {
       <span>${esc(dt(ymd(t1)))}</span></div>
   </div>`);
 
-  /* 점 — 계열 색 하나로 찍고, 실패가 있었던 날만 상태 색으로 바꾼다. 그 사실은
-     도움말에 글자로도 나오므로 색만으로 말하지 않는다. */
+  /* 점 — 마지막 날과, 실패가 있었던 날에만 찍는다. 실패는 도움말에 글자로도 나오므로
+     색만으로 말하지 않는다. */
   const dots = $('.q-trend-dots', w);
-  pts.forEach(p => {
+  pts.filter(p => p === last || (p.d.fails || 0) > 0).forEach(p => {
     const bad = (p.d.fails || 0) > 0;
     dots.appendChild(el(`<i class="q-trend-dot${bad ? ' bad' : ''}"
       style="left:${p.x}%;top:${p.y}%"></i>`));
   });
   /* 마지막 값만 선 끝에 직접 적는다 — 점마다 숫자를 붙이면 축이 하는 일을 빼앗는다 */
-  dots.appendChild(el(`<b class="q-trend-last${last.x > 92 ? ' end' : ''}"
+  dots.appendChild(el(`<b class="q-trend-last${last.x > 92 ? ' end' : ''}${before && before.v > last.v ? ' below' : ''}"
     style="left:${last.x}%;top:${last.y}%">${qpct(last.v)}</b>`));
 
   /* 십자선이 x 를 찾는다 — 읽는 사람은 날짜를 겨누고, 2px 선을 겨누지 않는다 */
@@ -684,7 +634,7 @@ function qTrendPlot(items) {
 function qMetricCard(all) {
   const c = qCard('지표별 품질 점수', '기준 충족 대상 비율');
   const b = $('.wc-card__body', c);
-  b.className = 'wc-card__body q-stack14';
+  b.className = 'wc-card__body q-stack12';
   let drawn = 0;
   QMETRICS_DIM.forEach(m => {
     const mine = all.filter(t => QMETRIC[t.type] === m);
@@ -692,10 +642,8 @@ function qMetricCard(all) {
     drawn++;
     const s = qScore(mine);
     const v = s.score == null ? 0 : s.score;
-    const row = el(`<div class="q-meterrow" style="cursor:pointer">
-      <div class="q-meterhead"><span class="w-sm">${esc(m)}</span>
-        <span class="w-sm w-num" style="font-weight:590;color:${qscT(s.score)}">${qpct(s.score)}</span></div>
-      <div style="display:flex">${qMeter(v, qsc(s.score))}</div></div>`);
+    const row = el(`<button class="q-modelrow"><span class="q-modelname">${esc(m)}</span>${qMeter(v, qsc(s.score))}
+      <span class="w-num q-modelscore" style="color:${qscT(s.score)}">${qpct(s.score)}</span></button>`);
     row.title = `적용 대상 ${s.n}개 중 통과 ${Math.round(v / 100 * s.n)}개`;
     row.onclick = () => { S.qView = 'rules'; S.qMetric = m; S.qPage = 1; render(); };
     b.appendChild(row);
@@ -711,54 +659,24 @@ function qModelCard(all) {
     .map(id => ({ id, d: byId(id), s: qScore(all.filter(t => t.model === id)) }))
     .filter(x => x.d && x.s.n > 0)
     .sort((a, b) => a.s.score - b.s.score);
-  const c = qCard('데이터 모델별 통과율', `규칙 적용 모델 ${stats.length}개 · 하위 ${Math.min(6, stats.length)}개`);
+  const under = stats.filter(x => x.s.score < 90).length;
+  const c = qCard('데이터 모델별 통과율', `하위 ${Math.min(6, stats.length)}개`,
+    under ? el(`<span class="t11" style="color:var(--w-warning);font-weight:var(--fw-med)">90% 미만 ${under}개</span>`) : null);
   const b = $('.wc-card__body', c);
   b.className = 'wc-card__body q-stack12';
   if (!stats.length) {
     b.appendChild(el(`<div class="empty" style="padding:24px">${ic('info')}
-      <span class="empty-t">아직 실행된 검사가 없습니다.</span></div>`));
+      <span class="empty-t">실행된 검사가 없습니다.</span></div>`));
     return c;
   }
   stats.slice(0, 6).forEach(x => {
     const v = x.s.score;
-    const row = el(`<div class="q-modelrow" style="cursor:pointer" title="${esc(x.d.phys || x.d.name)}">
-      <span class="w-caption q-modelname">${esc(x.d.name)}</span>
-      <div style="display:flex;flex:1">${qMeter(v, qsc(v), 8)}</div>
-      <span class="w-sm w-num q-modelscore" style="color:${qscT(v)}">${qpct(v)}</span></div>`);
+    const row = el(`<button class="q-modelrow" title="${esc(x.d.phys || x.d.name)}">
+      <span class="q-modelname">${esc(x.d.name)}</span>${qMeter(v, qsc(v))}
+      <span class="w-num q-modelscore" style="color:${qscT(v)}">${qpct(v)}</span></button>`);
     row.onclick = () => { S.qView = 'rules'; S.qModel = x.id; S.qPage = 1; render(); };
     b.appendChild(row);
   });
-  const under = stats.filter(x => x.s.score < 90).length;
-  b.appendChild(el(`<div class="q-footrow"><span class="w-caption">기준 미달 모델 (90% 미만)</span>
-    <span class="w-sm w-num" style="${under ? 'color:var(--w-danger);' : ''}font-weight:590">${under}개</span></div>`));
-  return c;
-}
-
-/* 실패 상위 규칙 */
-function qTopFailCard(gs) {
-  const right = el('<div></div>');
-  right.appendChild(qBtn('전체 보기', 'text', () => { S.qView = 'rules'; S.qStatus = '전체'; S.qPage = 1; render(); }, { size: 'sm' }));
-  const c = qCard('실패 상위 규칙', '오류 행 기준 · 상위 6건', right);
-  const b = $('.wc-card__body', c);
-  b.className = 'wc-card__body wc-card__body--flush';
-  const t = qTable([
-    { label: '규칙' }, { label: '지표', w: 80 }, { label: '검증 유형', w: 96 },
-    { label: '적용 대상', w: 80, num: true }, { label: '오류 행', w: 88, num: true },
-    { label: '상태', w: 88 },
-  ], 'compact', true);
-  t.classList.add('q-flushtable');
-  const bad = gs.filter(g => g.errRows > 0).sort((a, b2) => b2.errRows - a.errRows).slice(0, 6);
-  bad.forEach(g => {
-    const tr = el(`<tr style="cursor:pointer"><td>${esc(g.name)}</td>
-      <td class="w-text-2">${esc(g.metric)}</td><td class="w-text-2">${esc(g.kind)}</td>
-      <td class="wc-table__num">${g.targets.length}</td>
-      <td class="wc-table__num" style="font-weight:590;color:var(--w-danger)">${qn(g.errRows)}</td>
-      <td>${qBadgeHtml(g.status)}</td></tr>`);
-    tr.onclick = () => { S.qSel = g.rid; S.qView = 'detail'; S.qDTab = '적용 대상'; render(); };
-    qBody(t).appendChild(tr);
-  });
-  if (!bad.length) qEmpty(t, gs.length ? '오류 행이 검출된 규칙이 없습니다.' : '등록된 검증 규칙이 없습니다.');
-  b.appendChild(t);
   return c;
 }
 
@@ -782,7 +700,7 @@ function qReportView(main) {
   });
 
   /* ── 모델 × 지표 매트릭스 ── */
-  const c1 = qCard('데이터 모델별 지표 품질 점수', '셀을 누르면 해당 조건의 검증 규칙으로 이동합니다.');
+  const c1 = qCard('데이터 모델별 지표 품질 점수');
   const b1 = $('.wc-card__body', c1);
   b1.className = 'wc-card__body wc-card__body--flush';
   const t1 = qTable([{ label: '데이터 모델', w: 200 }]
@@ -790,7 +708,7 @@ function qReportView(main) {
     .concat([{ label: '종합', w: 92, num: true }]), 'compact', true);
   t1.classList.add('q-flushtable');
   stats.forEach(x => {
-    const tr = el(`<tr><td style="font-weight:510" title="${esc(x.d.phys || '')}">${esc(x.d.name)}</td></tr>`);
+    const tr = el(`<tr><td style="font-weight:500" title="${esc(x.d.phys || '')}">${esc(x.d.name)}</td></tr>`);
     metrics.forEach(m => {
       const s = qScore(all.filter(t => t.model === x.id && QMETRIC[t.type] === m));
       if (!s.n) { tr.appendChild(el('<td class="wc-table__num" style="color:var(--w-text-3)">—</td>')); return; }
@@ -798,10 +716,10 @@ function qReportView(main) {
       td.onclick = () => { S.qView = 'rules'; S.qModel = x.id; S.qMetric = m; S.qPage = 1; render(); };
       tr.appendChild(td);
     });
-    tr.appendChild(el(`<td class="wc-table__num" style="font-weight:590;color:${qscT(x.s.score)}">${qpct(x.s.score)}</td>`));
+    tr.appendChild(el(`<td class="wc-table__num" style="font-weight:600;color:${qscT(x.s.score)}">${qpct(x.s.score)}</td>`));
     qBody(t1).appendChild(tr);
   });
-  if (!stats.length) qEmpty(t1, '아직 실행된 검사가 없습니다.');
+  if (!stats.length) qEmpty(t1, '실행된 검사가 없습니다.');
   b1.appendChild(t1);
   body.appendChild(c1);
 
@@ -810,7 +728,7 @@ function qReportView(main) {
   r.appendChild(qMixCard(all));
   const c3 = qCard('개선 추이', '월별 신규 오류 행과 조치 완료');
   $('.wc-card__body', c3).appendChild(el(qSoon(
-    '조치 이력이 아직 서버에 없습니다 — 오류 행을 «조치 완료» 로 기록하는 자리가 생기면 여기서 월별 추이를 그립니다.')));
+    '조치 이력은 현재 지원하지 않습니다.')));
   r.appendChild(c3);
   body.appendChild(r);
 }
@@ -902,7 +820,7 @@ function qRulesView(main) {
   if (S.qModel !== '전체') chip((byId(S.qModel) || {}).name || S.qModel, () => { S.qModel = '전체'; S.qPage = 1; render(); });
   if (S.qMetric !== '전체') chip(S.qMetric, () => { S.qMetric = '전체'; S.qPage = 1; render(); });
   if (S.qStatus !== '전체') chip(S.qStatus, () => { S.qStatus = '전체'; S.qPage = 1; render(); });
-  if (!chips.children.length) chips.appendChild(el('<span class="w-caption">조건을 지정하지 않으면 전체를 보여줍니다.</span>'));
+  if (!chips.children.length) chips.appendChild(el('<span class="w-caption">조건 미지정 시 전체 조회</span>'));
   $('#qfAct', f).appendChild(qBtn('초기화', 'ghost', () => {
     S.qQuery = ''; S.qModel = '전체'; S.qMetric = '전체'; S.qStatus = '전체'; S.qPage = 1; render();
   }));
@@ -969,7 +887,7 @@ function qRulesView(main) {
       <td class="wc-table__num">${g.targets.length}개</td>
       <td class="w-text-2">${esc(qCycleOf(g))}</td>
       <td class="w-num w-text-2">${esc(qLastRunOf(g))}</td>
-      <td class="wc-table__num" style="font-weight:590;color:${g.errRows ? 'var(--w-danger)' : 'var(--w-text-2)'}">${g.status === '비활성' ? '—' : qn(g.errRows)}</td>
+      <td class="wc-table__num" style="font-weight:600;color:${g.errRows ? 'var(--w-danger)' : 'var(--w-text-2)'}">${g.status === '비활성' ? '—' : qn(g.errRows)}</td>
       <td>${qBadgeHtml(g.status)}</td></tr>`);
     $('.wc-table__check', tr).appendChild(qCheck(on, () => { S.qPick[g.rid] = !on; render(); }));
     const open = () => { S.qSel = g.rid; S.qView = 'detail'; S.qDTab = '적용 대상'; render(); };
@@ -1037,15 +955,15 @@ function qDetailView(main) {
     ],
   });
 
-  const kp = el('<div class="q-grid4"></div>');
+  const kp = el('<div class="kpis"></div>');
   kp.appendChild(qKpi('적용 대상', qn(g.targets.length), `모델 ${g.models.length}개`));
   kp.appendChild(qKpi('오류 행', g.status === '비활성' ? '—' : qn(g.errRows),
-    g.sev === 'error' ? '오류 급 — 적재를 멈춥니다' : '경고 급 — 기록만 남깁니다',
+    g.sev === 'error' ? '오류 — 적재 중단' : '경고 — 기록',
     { tone: g.errRows ? 'var(--w-danger)' : null }));
   kp.appendChild(qKpi('실패 대상', qn(g.failTargets), `전체 ${g.targets.length}개 중`,
     { tone: g.failTargets ? 'var(--w-danger)' : null }));
   kp.appendChild(qKpi(`${S.qPeriod} 검사`, QUAL.tests ? qn(runs) : '—',
-    QUAL.tests ? `통과율 ${qpct(g.score.score)}` : '검사 이력을 읽을 수 없습니다'));
+    QUAL.tests ? `통과율 ${qpct(g.score.score)}` : '검사 이력을 조회할 수 없습니다'));
   body.appendChild(kp);
 
   const tabs = el('<div class="wc-tabs wc-tabs--underline"></div>');
@@ -1078,17 +996,17 @@ function qDetailTargets(body, g) {
       <td><a class="q-tgtmodel" title="${esc(d.phys || '')}">${esc(d.name)}</a></td>
       <td>${esc(tg.col || '(모델 전체)')}</td>
       <td class="w-text-2 mono" title="${esc(tg.id)}">${esc(tg.id)}</td>
-      <td class="wc-table__num" style="font-weight:590;color:${tg.cnt ? 'var(--w-danger)' : 'var(--w-text-2)'}">${st === '비활성' ? '—' : qn(tg.cnt)}</td>
+      <td class="wc-table__num" style="font-weight:600;color:${tg.cnt ? 'var(--w-danger)' : 'var(--w-text-2)'}">${st === '비활성' ? '—' : qn(tg.cnt)}</td>
       <td class="w-num w-text-2">${esc(h.lastRunAt ? fmtDT(h.lastRunAt) : (tg.__notRun ? '실행 전' : '—'))}</td>
       <td>${qBadgeHtml(st)}</td>
       <td><span class="wc-toggle wc-toggle--sm ${tg.active ? 'wc-toggle--on' : ''}" data-tg="${esc(tg.id)}"
-        title="${tg.active ? '사용 중 — 눌러 사용중지' : '사용중지 — 눌러 사용'}">
+        title="${tg.active ? '사용 중 (클릭하여 중지)' : '중지됨 (클릭하여 사용)'}">
         <span class="wc-toggle__track"><span class="wc-toggle__knob"></span></span></span></td>
       <td></td></tr>`);
     /* 데이터 모델 이름 → 그 모델의 품질 규칙 탭 */
     $('.q-tgtmodel', tr).onclick = (ev) => {
       ev.stopPropagation();
-      S.sel = tg.model; S.mTab = '품질 규칙'; S.mPanelOpen = true; go('modeling', tg.model);
+      S.sel = tg.model; S.mView = 'def'; S.mTab = '품질 규칙'; S.mPanelOpen = true; go('modeling', tg.model);
     };
     /* 오류 행 화면 */
     tr.style.cursor = 'pointer';
@@ -1138,7 +1056,7 @@ function qDetailHistory(body, g) {
       <td class="w-num w-text-2">${esc(fmtDT(x.ranAt))}</td>
       <td>${esc(d.name)}<span class="w-text-3"> · ${esc(x.__t.col || '(모델 전체)')}</span></td>
       <td class="w-text-2 mono">${esc(x.__t.id)}</td>
-      <td class="wc-table__num" style="font-weight:590;color:${x.failures ? 'var(--w-danger)' : 'var(--w-text-2)'}">${qn(x.failures || 0)}</td>
+      <td class="wc-table__num" style="font-weight:600;color:${x.failures ? 'var(--w-danger)' : 'var(--w-text-2)'}">${qn(x.failures || 0)}</td>
       <td class="w-text-2">${esc(String(x.severity || '').toLowerCase() === 'warn' ? '경고' : '오류')}</td>
       <td>${qBadgeHtml(label)}</td></tr>`));
   });
@@ -1156,18 +1074,18 @@ function qDetailInfo(body, g) {
     <div class="wc-form q-form3">
       <div class="wc-field wc-field--readonly"><label class="wc-field__label">규칙ID</label>
         <div class="wc-input wc-input--md"><input class="wc-input__el w-num" value="${esc(g.rid)}" readonly></div>
-        <span class="wc-field__msg">dbt 에는 묶음 개념이 없어 조건에서 만든 값입니다.</span></div>
+        <span class="wc-field__msg">조건을 기준으로 생성된 값입니다.</span></div>
       <div class="wc-field wc-field--readonly"><label class="wc-field__label">검증 유형</label>
         <div class="wc-input wc-input--md"><input class="wc-input__el" value="${esc(g.kind)}" readonly></div></div>
       <div class="wc-field wc-field--readonly"><label class="wc-field__label">품질지표</label>
         <div class="wc-input wc-input--md"><input class="wc-input__el" value="${esc(g.metric)}" readonly></div></div>
       <div class="wc-field wc-field--readonly"><label class="wc-field__label">심각도</label>
-        <div class="wc-input wc-input--md"><input class="wc-input__el" value="${g.sev === 'error' ? '오류 — 적재를 멈춥니다' : '경고 — 기록만 남깁니다'}" readonly></div></div>
+        <div class="wc-input wc-input--md"><input class="wc-input__el" value="${g.sev === 'error' ? '오류 — 적재 중단' : '경고 — 기록'}" readonly></div></div>
       <div class="wc-field wc-field--readonly"><label class="wc-field__label">적용 대상</label>
         <div class="wc-input wc-input--md"><input class="wc-input__el" value="${g.targets.length}개 · 모델 ${g.models.length}개" readonly></div></div>
       <div class="wc-field wc-field--readonly"><label class="wc-field__label">실행 시점</label>
         <div class="wc-input wc-input--md"><input class="wc-input__el" value="${esc(qCycleOf(g))}" readonly></div>
-        <span class="wc-field__msg">dbt 테스트는 그 모델을 만드는 파이프라인에 붙어 돌아갑니다.</span></div>
+        <span class="wc-field__msg">모델을 적재하는 파이프라인에서 함께 실행됩니다.</span></div>
       <div class="wc-field wc-form__full wc-field--readonly"><label class="wc-field__label">검증 조건</label>
         <div class="wc-input wc-input--md"><input class="wc-input__el mono" value="${esc(g.cond)}" readonly></div>
         <span class="wc-field__msg">${esc(argText)}</span></div>
@@ -1175,8 +1093,8 @@ function qDetailInfo(body, g) {
   body.appendChild(c);
   const note = el('<div class="wc-card"><div class="wc-card__body"></div></div>');
   $('.wc-card__body', note).appendChild(el(qSoon(
-    '판정 기준 건수 · 알림 · 오류 행 보관(store_failures) 은 아직 화면에서 설정할 수 없습니다 — '
-    + 'dbt 테스트의 심각도와 사용 여부만 서버가 쓰고 읽습니다.')));
+    '판정 기준 건수 · 알림 · 오류 행 보관(store_failures)  설정은 현재 지원하지 않습니다. '
+    + '심각도와 사용 여부만 설정할 수 있습니다.')));
   body.appendChild(note);
 }
 
@@ -1225,7 +1143,7 @@ function qRunsView(main) {
       <td class="w-text-2">${esc(x.g.kind)}</td>
       <td class="w-num w-text-2">${esc(x.h.lastRunAt ? fmtDT(x.h.lastRunAt) : (x.t.__notRun ? '실행 전' : '—'))}</td>
       <td class="wc-table__num" style="color:${qscT(x.h.passRate)}">${x.h.passRate == null ? '—' : qpct(x.h.passRate)}</td>
-      <td class="wc-table__num" style="font-weight:590;color:${x.t.cnt ? 'var(--w-danger)' : 'var(--w-text-2)'}">${x.st === '비활성' ? '—' : qn(x.t.cnt)}</td>
+      <td class="wc-table__num" style="font-weight:600;color:${x.t.cnt ? 'var(--w-danger)' : 'var(--w-text-2)'}">${x.st === '비활성' ? '—' : qn(x.t.cnt)}</td>
       <td>${qBadgeHtml(x.st)}</td></tr>`);
     tr.onclick = () => { S.qSel = x.g.rid; S.qTgt = x.t.id; S.qView = 'errors'; S.qErrQ = ''; render(); };
     qBody(t).appendChild(tr);
@@ -1264,17 +1182,17 @@ function qErrorsView(main) {
     ],
   });
 
-  const kp = el('<div class="q-grid4"></div>');
+  const kp = el('<div class="kpis"></div>');
   kp.appendChild(qKpi('오류 행', st === '비활성' ? '—' : qn(tg.cnt), '최근 실행 기준',
     { tone: tg.cnt ? 'var(--w-danger)' : null }));
   kp.appendChild(qKpi(`${S.qPeriod} 검사`, h.runs == null ? '—' : qn(h.runs),
-    h.runs == null ? '검사 이력을 읽을 수 없습니다' : `실패 ${h.fails || 0} · 경고 ${h.warns || 0}`));
+    h.runs == null ? '검사 이력을 조회할 수 없습니다' : `실패 ${h.fails || 0} · 경고 ${h.warns || 0}`));
   kp.appendChild(qKpi(`${S.qPeriod} 통과율`, h.passRate == null ? '—' : qpct(h.passRate),
     h.lastIssueAt ? `마지막 문제 ${fmtDT(h.lastIssueAt)}` : '기간 내 문제 없음',
     { tone: qscT(h.passRate) }));
   const soon = el('<div class="wc-card"><div class="wc-card__body q-kpi"></div></div>');
   $('.wc-card__body', soon).appendChild(el(`<div class="w-caption">조치 현황</div>`));
-  $('.wc-card__body', soon).appendChild(el(qSoon('오류 행을 조치완료·예외승인으로 기록하는 자리가 아직 서버에 없습니다.')));
+  $('.wc-card__body', soon).appendChild(el(qSoon('조치완료·예외승인은 현재 지원하지 않습니다.')));
   kp.appendChild(soon);
   body.appendChild(kp);
 
@@ -1321,7 +1239,7 @@ function qErrorsView(main) {
     + '</tr>')));
   if (!rows.length) qEmpty(t, res.rows.length ? '검색 조건에 맞는 행이 없습니다.' : '저장된 위반 행이 없습니다.');
   body.appendChild(t);
-  body.appendChild(el(`<span class="w-caption">오류 행 ${qn(tg.cnt)}건 중 서버가 보관한 ${qn(res.rows.length)}건을 보여줍니다.</span>`));
+  body.appendChild(el(`<span class="w-caption">오류 행 ${qn(tg.cnt)}건 중 보관된 ${qn(res.rows.length)}건을 표시합니다.</span>`));
 
   const qe = $('#qeQ', bar);
   qe.oninput = (e) => { S.qErrQ = e.target.value; };
@@ -1346,12 +1264,12 @@ const QARGSPEC = {
 };
 const QKINDHINT = {
   notnull: '값이 비어 있는 행을 오류로 판정합니다.',
-  unique: '같은 값이 두 번 이상 나타나는 행을 오류로 판정합니다.',
+  unique: '중복된 값이 있는 행을 오류로 판정합니다.',
   accepted: '지정한 목록에 없는 값을 오류로 판정합니다.',
   rel: '기준 모델에 없는 값을 오류로 판정합니다.',
   range: '지정한 범위를 벗어난 값을 오류로 판정합니다.',
-  fresh: '최신성은 원천(source) 설정으로 관리합니다. 화면에서 만들 수 없습니다.',
-  sql: '사용자 정의 SQL 은 tests/ 폴더의 SQL 파일로 관리합니다. 화면에서 만들 수 없습니다.',
+  fresh: '최신성은 원천(source) 설정으로 관리합니다. 화면에서 생성할 수 없습니다.',
+  sql: '사용자 정의 SQL 은 tests/ 폴더의 SQL 파일로 관리합니다. 화면에서 생성할 수 없습니다.',
 };
 
 /* g 를 주면 그 규칙에 적용 대상을 더하는 모드다(유형·인자·심각도가 고정된다).
@@ -1396,12 +1314,12 @@ function qFormView(main) {
              { label: base ? '대상 추가' : '규칙 등록' }],
     title: base ? `대상 추가 — ${base.name}` : '검증 규칙 등록',
     sub: base
-      ? `${esc(base.rid)} 규칙에 적용 대상을 하나 더 붙입니다. 유형과 조건은 규칙을 따릅니다.`
-      : '규칙 이름은 dbt 가 «유형_모델_컬럼» 으로 자동 채번합니다.',
+      ? `${esc(base.rid)} 규칙의 적용 대상을 추가합니다. 유형과 조건은 동일하게 적용됩니다.`
+      : '',
     actions: [
       qBtn('취소', 'ghost', () => { S.qView = base ? 'detail' : 'rules'; render(); }),
       qBtn('임시저장', 'secondary', null, { off: true,
-        title: '임시저장은 아직 서버에 없습니다 — 규칙은 저장하는 즉시 dbt schema.yml 에 씁니다.' }),
+        title: '임시저장은 지원하지 않습니다. 규칙은 저장 즉시 등록됩니다.' }),
       qBtn('저장', 'primary', () => qFormSave(), { off: !creatable || !R().canModel }),
     ],
   });
@@ -1416,7 +1334,7 @@ function qFormView(main) {
     <div class="wc-field wc-form__full wc-field--readonly"><label class="wc-field__label">규칙 이름</label>
       <div class="wc-input wc-input--md"><input class="wc-input__el mono" readonly
         value="${esc(dbtName.replace('dbt_utils.', '') + '_' + (f.model || '모델') + (f.col ? '_' + f.col : ''))}"></div>
-      <span class="wc-field__msg">dbt 가 확정한 이름을 저장 뒤에 그대로 씁니다.</span></div>
+      <span class="wc-field__msg">저장 시 이름이 자동 생성됩니다.</span></div>
     <div class="wc-field"><label class="wc-field__label">데이터 모델<span class="wc-field__req">*</span></label>
       <div class="wc-input wc-input--md wc-select"><select class="wc-select__el" id="qnM">
         ${models.map(m => `<option value="${esc(m.id)}" ${f.model === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
@@ -1427,7 +1345,7 @@ function qFormView(main) {
         <option value="">(모델 전체)</option>
         ${cols.map(c => `<option value="${esc(c[0])}" ${f.col === c[0] ? 'selected' : ''}>${esc(c[1])} (${esc(c[0])})</option>`).join('')}
       </select><span class="wc-select__caret">${qic('chevd', 14)}</span></div>
-      <span class="wc-field__msg">모델의 컬럼 목록에서 고릅니다.</span></div>
+      <span class="wc-field__msg">모델의 컬럼 목록에서 선택합니다.</span></div>
   </div>`));
   left.appendChild(c1);
   $('#qnM', c1).onchange = (e) => { f.model = e.target.value; f.col = ''; qFormPickCol(); render(); };
@@ -1465,7 +1383,7 @@ function qFormView(main) {
     });
     b2.appendChild(grid);
   }
-  b2.appendChild(el(qSoon('검증 범위 조건(예: 최근 30일 적재분)은 준비 중입니다 — dbt 테스트에 where 를 쓰려면 서버가 config.where 를 함께 써야 합니다.')));
+  b2.appendChild(el(qSoon('검증 범위 조건(예: 최근 30일 적재분)은 준비 중입니다.')));
   left.appendChild(c2);
 
   /* ── 판정 및 실행 ── */
@@ -1478,26 +1396,26 @@ function qFormView(main) {
         <option value="error" ${f.sev === 'error' ? 'selected' : ''}>오류</option>
         <option value="warn" ${f.sev === 'warn' ? 'selected' : ''}>경고</option>
       </select><span class="wc-select__caret">${qic('chevd', 14)}</span></div>
-      <span class="wc-field__msg">오류는 이후 단계를 멈추고, 경고는 기록만 남깁니다.</span></div>
+      <span class="wc-field__msg">오류는 이후 단계를 중단하고, 경고는 기록합니다.</span></div>
     <div class="wc-field"><label class="wc-field__label">사용 여부</label>
       <div class="q-togglebox"><span class="wc-toggle ${f.active ? 'wc-toggle--on' : ''}" id="qnA">
         <span class="wc-toggle__track"><span class="wc-toggle__knob"></span></span>${f.active ? '사용' : '미사용'}</span></div></div>
     <div class="wc-field"><label class="wc-field__label">실행 시점</label>
       <div class="wc-input wc-input--md wc-field--readonly"><input class="wc-input__el" value="파이프라인 실행 시" readonly></div>
-      <span class="wc-field__msg">dbt 테스트는 그 모델을 만드는 파이프라인에 붙어 돌아갑니다.</span></div>
+      <span class="wc-field__msg">모델을 적재하는 파이프라인에서 함께 실행됩니다.</span></div>
   </div>`);
   b3.appendChild(grid);
-  b3.appendChild(el(qSoon('경고·오류 판정 기준 건수, 알림(메일·배너·적재 중단), 오류 행 보관(store_failures) 은 준비 중입니다 — 서버가 지금 쓰고 읽는 것은 심각도와 사용 여부뿐입니다.')));
+  b3.appendChild(el(qSoon('경고·오류 판정 기준 건수, 알림(메일·배너·적재 중단), 오류 행 보관(store_failures) 은 준비 중입니다.')));
   left.appendChild(c3);
   const sv = $('#qnS', c3); if (sv && !base) sv.onchange = (e) => { f.sev = e.target.value; render(); };
   $('#qnA', c3).onclick = () => { if (!base) { f.active = !f.active; render(); } };
 
   /* ── 미리 검증 ── */
-  const side = qCard('미리 검증', '최근 1,000행 대상');
+  const side = qCard('미리 검증');
   side.classList.add('q-sticky');
   $('.wc-card__body', side).appendChild(el(qSoon(
-    '저장 전에 표본으로 미리 돌려 보는 자리입니다. 서버에 «규칙 초안으로 조회» 하는 통로가 아직 없습니다 — '
-    + '저장한 뒤 규칙 상세의 «즉시 검증» 으로 실제 검사를 돌릴 수 있습니다.')));
+    '저장 전 미리 검증은 현재 지원하지 않습니다. '
+    + '저장 후 규칙 상세에서 즉시 검증을 실행할 수 있습니다.')));
   body.appendChild(side);
 }
 
@@ -1505,9 +1423,9 @@ async function qFormSave() {
   const f = S.qForm;
   if (!f) return;
   if (!QCREATABLE.includes(f.type)) { toast(QKINDHINT[f.type], 'warn'); return; }
-  if (!f.model) { toast('데이터 모델을 고르세요.', 'warn'); return; }
+  if (!f.model) { toast('데이터 모델을 선택하세요.', 'warn'); return; }
   if ((f.type === 'notnull' || f.type === 'unique' || f.type === 'accepted' || f.type === 'range' || f.type === 'rel') && !f.col) {
-    toast('대상 컬럼을 고르세요.', 'warn'); return;
+    toast('대상 컬럼을 선택하세요.', 'warn'); return;
   }
   const args = {};
   (QARGSPEC[f.type] || []).forEach(a => {
@@ -1581,8 +1499,8 @@ async function qSuspend(groups) {
 async function qDeleteTarget(t) {
   const d = byId(t.model) || { name: t.model };
   if (!await confirmModal({ title: '적용 대상 삭제', tone: 'warn', danger: true, ok: '삭제',
-        body: `${esc(d.name)} 의 ${esc(t.col || '모델 전체')} 검사를 지웁니다.<br>`
-          + 'dbt schema.yml 에서 사라지고, 데이터 모델의 품질 규칙 탭에도 반영됩니다.' })) return;
+        body: `${esc(d.name)} 의 ${esc(t.col || '모델 전체')} 검사를 삭제합니다.<br>`
+          + 'dbt schema.yml 에서 제거되고, 데이터 모델의 품질 규칙 탭에도 반영됩니다.' })) return;
   try {
     await api('/quality/rules/' + enc(t.id), { method: 'DELETE' });
     toast('적용 대상을 삭제했습니다.');
@@ -1590,8 +1508,17 @@ async function qDeleteTarget(t) {
   } catch (e) { fail(e); }
 }
 
-/* 결과 내려받기 — 서버가 CSV 를 만든다(엑셀에서 한글이 깨지지 않게 BOM 포함) */
-function qExport() { location.href = BASE + '/quality/report:export'; }
+/* 결과 내려받기 — 서버가 CSV 를 만든다. 주소로 바로 이동하면 어느 데이터셋인지 실려 가지 않아 api 로 받아 저장한다.
+   받는 동안 떨어진 BOM 은 다시 붙인다(엑셀에서 한글이 깨지지 않게). */
+async function qExport() {
+  try {
+    const a = document.createElement('a');      // el() 로 만든 링크는 화면에 붙기 전에는 눌러도 받지 않는다
+    a.download = 'quality-report.csv';
+    a.href = URL.createObjectURL(new Blob(['\ufeff' + await api('/quality/report:export')], { type: 'text/csv' }));
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch (e) { fail(e); }
+}
 
 /* ============================================================
    13. 화면 조립
@@ -1635,8 +1562,8 @@ function ruleModal(ruleId, modelId) {
         <select class="inp" id="rCl"></select></div>
       <div class="fr"><span class="fr-l">심각도</span>
         <select class="inp" id="rSv">
-          <option value="error" ${cur.sev === 'error' ? 'selected' : ''}>오류 — 이후 단계를 멈춥니다</option>
-          <option value="warn" ${cur.sev === 'warn' ? 'selected' : ''}>주의 — 기록만 남깁니다</option></select></div>
+          <option value="error" ${cur.sev === 'error' ? 'selected' : ''}>오류 — 이후 단계 중단</option>
+          <option value="warn" ${cur.sev === 'warn' ? 'selected' : ''}>주의 — 기록</option></select></div>
       <div class="fr"><span class="fr-l">사용</span>
         <label class="chkrow"><input type="checkbox" class="chk" id="rAc" ${cur.active ? 'checked' : ''}> 이 규칙을 사용합니다</label></div>
       ${!isNew ? `<div class="fr"><span class="fr-l">최근 결과</span>
@@ -1664,6 +1591,6 @@ function ruleModal(ruleId, modelId) {
   };
   const del = $('#rDel', m);
   if (del) del.onclick = () => { close(); confirmBox({ title: '규칙 삭제', danger: true, ok: '삭제',
-    body: `${q.name} 규칙을 삭제하시겠습니까?\n\n데이터 모델의 품질 규칙 탭에서도 사라집니다.` },
+    body: `${q.name} 규칙을 삭제하시겠습니까?\n\n데이터 모델의 품질 규칙 탭에서도 제거됩니다.` },
     () => { const i = QRULES.indexOf(q); if (i >= 0) QRULES.splice(i, 1); render(); toast('규칙을 삭제했습니다.'); }); };
 }

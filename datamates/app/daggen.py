@@ -14,9 +14,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from . import graph
-from .config import (CONTAINER_DBT_BIN, CONTAINER_DBT_DIR, DAGS_DIR,
-                     DAG_PREFIX)
+from . import config, graph
+from .config import CONTAINER_DBT_BIN, DAGS_DIR, DAG_PREFIX
 
 # 화면의 실행 일정 선택지 → cron. None 이면 예약 없이 수동 실행만 한다.
 FREQ_CRON: dict[str, str | None] = {
@@ -32,8 +31,8 @@ FREQ_CRON: dict[str, str | None] = {
 # API 가 같은 파일을 읽는다.
 CONTAINER_RUNS_DIR = "/opt/datamates/runs"
 
-# DuckLake 커밋 충돌을 방지하기 위해 파이프라인 안의 dbt 태스크를 순차 실행한다.
-# Elementary 훅이 실행마다 같은 관측 테이블을 갱신하므로 모델이 달라도 충돌할 수 있다.
+# 파이프라인 안의 dbt 태스크를 순차 실행한다. Elementary 훅이 실행마다 같은 관측
+# 테이블을 갱신하므로, 모델이 달라도 동시에 돌면 Delta 커밋이 서로 부딪힐 수 있다.
 MAX_ACTIVE_TASKS = 1
 
 # 위의 제한은 «한 DAG 안»에서만 통한다. 데이터 수집은 별도 DAG 이라 그것만으로는
@@ -41,7 +40,7 @@ MAX_ACTIVE_TASKS = 1
 # 빌드 태스크도 수집과 같은 풀에 넣는다. (ingestdag.POOL 과 같은 값)
 #
 # 풀의 슬롯 수는 main.py의 ensure_pool에서 관리한다.
-POOL = "iceberg_write"
+POOL = "warehouse_write"
 
 # run_id 에는 ':' 와 '+' 가 들어간다(manual__2026-08-07T02:30:00+00:00).
 # 그대로 디렉터리명으로 쓰면 macOS 쪽 파일 공유에서 문제가 되므로 양쪽에서 같은 규칙으로 씻는다.
@@ -72,11 +71,17 @@ def _bash(select: str, env_target: str) -> str:
     하류를 SKIP 한다 — 오염된 데이터가 번지지 않게 하는 기본기다.
     --target-path 를 실행마다 갈라 두어야 run_results.json 이 서로 덮어쓰지 않는다.
     """
-    out_dir = f"{CONTAINER_RUNS_DIR}/{{{{ run_id {_SANITIZE} }}}}/{select.replace('+', '')}"
+    t = config.tenant()
+    # 실행 시각이 같은 두 데이터셋이 같은 이름의 모델을 돌려도 산출물이 겹치지 않게 카탈로그로 가른다
+    runs = CONTAINER_RUNS_DIR if t.single else f"{CONTAINER_RUNS_DIR}/{t.catalog}"
+    # 컨테이너의 환경변수는 데이터셋 하나만 가리킨다. 이 DAG 의 카탈로그를 명령에서 정한다
+    env = "" if t.single else (f"export DATABRICKS_CATALOG={t.catalog} DATAMATES_RAW_SCHEMA={t.raw_schema} "
+                               f"DBT_PROJECT_DIR='{t.container_dbt_dir}' DBT_PROFILES_DIR='{t.container_dbt_dir}/profiles' && ")
+    out_dir = f"{runs}/{{{{ run_id {_SANITIZE} }}}}/{select.replace('+', '')}"
     return (
         f"set -o pipefail; "
         f"mkdir -p '{out_dir}' && "
-        f"cd {CONTAINER_DBT_DIR} && "
+        f"{env}cd {t.container_dbt_dir} && "
         f"DBT_TARGET={env_target} "
         f"{CONTAINER_DBT_BIN} build --select {select} "
         f"--target-path '{out_dir}'"
@@ -178,12 +183,17 @@ with DAG(
 '''
 
 
+def _scope() -> str:
+    """Asset 주소의 카탈로그 칸. 없으면 이름이 같은 모델이 다른 데이터셋의 파이프라인을 깨운다."""
+    return "" if config.tenant().single else config.CATALOG + "/"
+
+
 def asset_uri_of(pipeline_id: str) -> str:
-    return f"datamates://pipeline/{pipeline_id}"
+    return f"datamates://{_scope()}pipeline/{pipeline_id}"
 
 
 def model_asset_uri(model_id: str) -> str:
-    return f"datamates://model/{model_id}"
+    return f"datamates://{_scope()}model/{model_id}"
 
 
 def _schedule_expr(pipeline: dict[str, Any], flow: dict[str, Any]) -> str:
@@ -317,8 +327,10 @@ def remove(pipeline_id: str) -> bool:
 
 
 def run_results_dir(pipeline_id: str, run_id: str) -> Path:
-    from .config import DATA_DIR
-    return DATA_DIR / "runs" / safe_run_id(run_id)
+    root, t = config.DATA_DIR / "runs", config.tenant()
+    path = root / (t.catalog if not t.single else "") / safe_run_id(run_id)
+    # 데이터셋을 나누기 전의 산출물은 카탈로그 폴더 없이 쌓여 있다 — 그때 쓰던 데이터셋만 찾아본다
+    return root / safe_run_id(run_id) if not path.exists() and config.is_default() else path
 
 
 def read_run_results(pipeline_id: str, run_id: str) -> dict[str, dict[str, Any]]:

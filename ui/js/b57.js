@@ -23,14 +23,14 @@
   const SCOPE_MODE = { full: '전체 수집', incremental: '증분 수집' };
   const AUTH_LABEL = { '': '없음', bearer: 'Bearer 토큰', header: '헤더 키', param: '쿼리 파라미터' };
 
-  /* 상태. 원본의 정상 · 확인 필요 · 실패 에 이 앱이 실제로 아는 두 가지를 더한다
+  /* 상태. 디자인의 정상 · 미확인 · 실패 에 이 앱이 실제로 아는 두 가지를 더한다
      (실행 중 · 예약 꺼짐). 색은 파이프라인 화면(b56)과 같은 값이라 메뉴를 오가도
      같은 점이 같은 뜻으로 읽힌다. */
   const CST = {
-    ok:   { label: '정상',      fg: 'var(--w-success)', bg: 'rgba(52,199,89,.14)' },
-    run:  { label: '실행 중',   fg: 'var(--w-info)',    bg: 'rgba(0,192,232,.12)' },
-    err:  { label: '실패',      fg: 'var(--w-danger)',  bg: 'rgba(255,56,60,.10)' },
-    warn: { label: '확인 필요', fg: 'var(--w-warning)', bg: 'rgba(255,141,40,.16)' },
+    ok:   { label: '정상',      fg: 'var(--w-success)', bg: 'var(--w-success-soft)' },
+    run:  { label: '실행 중',   fg: 'var(--w-info)',    bg: 'var(--w-info-soft)' },
+    err:  { label: '실패',      fg: 'var(--w-danger)',  bg: 'var(--w-danger-soft)' },
+    warn: { label: '미확인',    fg: 'var(--w-text-2)',  bg: 'var(--w-hover)' },
     off:  { label: '예약 꺼짐', fg: 'var(--w-text-3)',  bg: 'var(--w-hover)' },
   };
   const CSTS = ['ok', 'run', 'err', 'warn', 'off'];
@@ -45,9 +45,8 @@
 
   /* 이 커넥터는 지금 어떤가.
 
-     «확인 필요» 는 실패가 아니다 — 한 번도 적재된 적이 없어서 정말로 붙는지
-     아무도 모르는 상태다. 원본이 아파트 전월세(«확인 이력 없음»)에 준 색이 그것이고,
-     그 커넥터가 해야 할 다음 행동은 «고치기» 가 아니라 «연결 확인» 이다. */
+     «미확인» 은 실패가 아니다 — 한 번도 적재된 적이 없어서 정말로 붙는지
+     아무도 모르는 상태다. 그래서 회색이고, 다음 행동은 «고치기» 가 아니라 «연결 확인» 이다. */
   function cnState(j) {
     const chk = CHECK[j.id];
     if (chk && chk.state === 'err') return 'err';
@@ -66,7 +65,6 @@
     return cnPaused(j) ? 'off' : 'warn';
   }
 
-  const cnDot = (st) => `<span class="cn-dot" style="background:${CST[st].fg}"></span>`;
   const cnBadge = (st) => `<span class="wc-badge" style="background:${CST[st].bg};color:${CST[st].fg}">`
     + `<span class="wc-badge__dot"></span>${CST[st].label}</span>`;
   const cnTag = (t) => `<span class="wc-tag cn-tag">${esc(t)}</span>`;
@@ -218,7 +216,7 @@
   async function cnCheck(j) {
     if (j.kind === 'file') {
       // 파일 커넥터는 붙을 원천이 없다 — 파일을 올릴 때 그 자리에서 읽는다.
-      CHECK[j.id] = { state: 'skip', at: nowLabel(), msg: '파일 커넥터는 올릴 때 읽습니다.' };
+      CHECK[j.id] = { state: 'skip', at: nowLabel(), msg: '파일 커넥터는 연결 확인 대상이 아닙니다.' };
       return CHECK[j.id];
     }
     const t0 = Date.now();
@@ -241,31 +239,31 @@
   /* 일괄 확인이 도는 중인가. 버튼의 DOM 이 아니라 여기에 담는다 —
      render() 가 페이지를 통째로 다시 만들어 버튼 노드가 매번 갈리기 때문이다.
      («버튼이 아직 화면에 붙어 있나» 로 중단을 판단하면 첫 한 건만 확인하고 멈춘다.) */
-  let CHECKING = null;                        // null | { done, total }
+  let CHECKING = null;                        // null | { done, total, id: 지금 확인 중인 커넥터 }
 
   /* 연결 일괄 확인 — API 커넥터를 하나씩 두드린다. 동시에 던지지 않는다:
      같은 공공 API 를 여러 커넥터가 쓰는 경우가 흔해서, 한꺼번에 나가면
      초당 호출 제한에 걸려 «실패» 가 원천 탓인지 우리 탓인지 알 수 없게 된다. */
-  async function cnCheckAll() {
+  async function cnCheckAll(jobs) {
     if (CHECKING) return;
-    const list = ING.filter(j => j.kind === 'api');
+    const list = (jobs || ING).filter(j => j.kind === 'api');
     if (!list.length) { toast('확인할 REST API 커넥터가 없습니다.'); return; }
     CHECKING = { done: 0, total: list.length };
-    render();
     let bad = 0, empty = 0;
     for (let i = 0; i < list.length; i++) {
+      CHECKING.id = list[i].id;
+      render();
       const r = await cnCheck(list[i]);
       // 0건은 «못 쓴다» 가 아니다 — 붙었고 인증도 통했고, 그 조건에 자료가 없을 뿐이다.
       if (r.state === 'err') bad++;
       else if (r.state === 'empty') empty++;
       CHECKING.done = i + 1;
       if (S.page !== 'ingest') break;         // 화면을 떠났으면 그만둔다
-      render();
     }
     CHECKING = null;
     const n = list.length;
     toast(bad ? `${n}개 중 ${bad}개가 연결에 실패했습니다.`
-          : empty ? `${n}개 모두 연결됩니다. ${empty}개는 지금 조건에 자료가 없습니다.`
+          : empty ? `${n}개 모두 연결됩니다. ${empty}개는 조건에 해당하는 데이터가 없습니다.`
           : `${n}개 모두 연결됩니다.`,
           bad ? 'warn' : '');
     render();
@@ -282,13 +280,13 @@
 
   function cnCheckLine(j) {
     const c = CHECK[j.id];
-    if (!c) return '<span class="cn-mute">확인한 적 없음</span>';
+    if (!c) return '<span class="cn-mute">미확인</span>';
     if (c.state === 'skip') return `<span class="cn-mute">${esc(c.msg)}</span>`;
     const when = ` <span class="cn-mute">· ${esc(c.at)} (이번 세션)</span>`;
     if (c.state === 'err') return `<span style="color:var(--w-danger)">연결 실패</span>${when}`;
     if (c.state === 'empty') {
       return '<span style="color:var(--w-success)">연결됨</span>'
-        + `<span class="cn-mute"> · 이 조건에는 자료 없음${esc(cnProbeLine(c))}`
+        + `<span class="cn-mute"> · 조건에 해당하는 데이터 없음${esc(cnProbeLine(c))}`
         + ` · ${esc(c.at)} (이번 세션)</span>`;
     }
     return '<span style="color:var(--w-success)">연결됨</span>'
@@ -296,12 +294,13 @@
   }
 
   /* 최근 실행 한 줄 — 예약 실행은 파이프라인이 돌린다. 여기서는 결과만 읽는다. */
-  function cnRunLine(j) {
-    if (j.kind === 'file') return '<span class="cn-mute">파일을 올릴 때 적재합니다.</span>';
+  function cnRunLine(j, short) {
+    if (j.kind === 'file' && short) return '<span class="cn-mute">업로드 시 적재</span>';
+    if (j.kind === 'file') return '<span class="cn-mute">파일 업로드 시 적재</span>';
     const r = j.lastRun;
     if (!r || !(r.end || r.start)) return '<span class="cn-mute">실행 이력 없음</span>';
     const st = RUN_ST[r.state] || 'wait';
-    const when = cnAt(r.end || r.start);
+    const when = cnAt(r.end || r.start).slice(short ? 5 : 0);
     const took = r.seconds != null ? ' · ' + durLabel(r.seconds) : '';
     if (st === 'err') return `<span style="color:var(--w-danger)">실패</span> <span class="cn-mute">· ${esc(when)}</span>`;
     if (st === 'run') return `<span style="color:var(--w-info)">실행 중</span>`;
@@ -310,212 +309,162 @@
 
 
   /* ============================================================
-     3. 탭 줄 — 목록 · 커넥터 · 위저드
-     ------------------------------------------------------------
-     좌측 사이드바는 두지 않는다. 데이터 모델·파이프라인은 항목끼리 관계가 있어
-     («이 모델의 원천은 무엇인가») 목록을 늘 곁에 두고 오가야 하지만, 커넥터끼리는
-     아무 관계가 없다 — 하나를 보는 동안 다른 것을 함께 봐야 할 일이 없다.
-     같은 목록을 사이드바와 「커넥터 목록」 탭 두 군데에 두면 검색칸도 두 개가 되고,
-     둘 중 어느 것이 지금 거른 결과인지 알 수 없어진다. 목록은 한 곳에만 둔다.
+     3. 서비스 메뉴
      ============================================================ */
 
-  ingTabStrip = function () {
-    const strip = el('<div class="ptabs"></div>');
-    const l = tabBtn({ label: '커넥터 목록', icon: 'tbl', on: S.openIng === 'list' });
-    l.classList.add('tab-fit');
-    l.onclick = () => { S.openIng = 'list'; render(); };
-    strip.appendChild(l);
+  S.cnFKind = S.cnFKind || 'all';
+  S.cnFStat = S.cnFStat || 'all';
+  S.cnPick = S.cnPick || {};                  // 표에서 고른 커넥터 { id: true }
+  S.cnNotice = S.cnNotice !== false;
 
-    S.openIngs.forEach(jid => {
-      const j = ingById(jid);
-      if (!j) return;
-      const t = tabBtn({ label: j.name, on: S.openIng === jid, closable: true });
-      /* 아이콘 자리에 상태 점을 둔다 — 탭이 여럿 열린 채로 훑을 때 어느 커넥터가
-         확인이 필요한지 탭 줄에서 바로 읽혀야 한다(b56 의 파이프라인 탭과 같다). */
-      t.insertBefore(el(cnDot(cnState(j))), t.firstChild);
-      t.onclick = (ev) => {
-        if (ev.target.closest('.ptab-x')) { closeIngTab(jid); return; }
-        S.openIng = jid; render();
-      };
-      strip.appendChild(t);
-    });
+  function cnNav() {
+    const list = (k) => () => { S.openIng = 'list'; S.cnFKind = k; render(); };
+    const on = (k) => S.openIng !== 'wiz' && S.cnFKind === k;
+    /* 만들던 것이 있으면 버리지 않고 그 자리로 돌아간다 — 목록을 잠깐 보러 나왔을 수 있다 */
+    const act = WIZ ? { label: WIZ.job ? '수정 계속' : '등록 계속', go: () => { S.openIng = 'wiz'; render(); } }
+      : { label: '커넥터 생성', go: () => openWizard(null) };
+    return svcNav(act, [
+      ['커넥터', [{ label: '커넥터 목록', icon: 'tbl', n: ING.length, on: on('all'), go: list('all') }]
+        .concat(CKINDS.map(k => ({ label: CK[k].label, icon: CK[k].icon,
+          n: ING.filter(j => j.kind === k).length, on: on(k), go: list(k) })))],
+      ['연결', [{ label: '자격증명 관리', icon: 'set', n: CREDS.length, go: () => credModal(null) }]],
+    ]);
+  }
 
-    if (WIZ) {
-      const t = tabBtn({ label: WIZ.job ? `${WIZ.job.name} 수정` : '새 커넥터',
-                         icon: WIZ.job ? 'pen' : 'plus',
-                         on: S.openIng === 'wiz', closable: true });
-      t.onclick = (ev) => {
-        if (ev.target.closest('.ptab-x')) { closeWizard(); return; }
-        S.openIng = 'wiz'; render();
-      };
-      strip.appendChild(t);
-    }
-    return strip;
-  };
+  const cnClose = () => { S.openIng = 'list'; render(); };
+  const cnOpen = (j) => { openIngTab(j.id); const p = $('.cn-panel'); if (p) p.focus(); };
 
 
   /* ============================================================
      4. 커넥터 목록
      ============================================================ */
 
-  S.cnFKind = S.cnFKind || 'all';
-  S.cnFStat = S.cnFStat || 'all';
-  S.cnMenu = S.cnMenu || null;
-  S.cnNotice = S.cnNotice !== false;
+  const cnAuthLabel = (j) => AUTH_LABEL[(j.kind === 'api' && ((j.config || {}).auth || {}).kind) || ''] || '없음';
 
-  /* 거르기 드롭다운. 열려 있는 동안 바깥을 누르면 닫는다 — 메뉴를 두 개 둔 화면에서
-     하나를 열어 둔 채 다른 곳을 누르면 그대로 떠 있는 것이 가장 흔한 불만이다. */
-  function cnMenuBtn(key, label, options, cur, pick) {
-    const wrap = el('<div class="cn-mwrap"></div>');
-    const b = el(`<button type="button" class="wc-btn wc-btn--secondary wc-btn--md cn-mbtn">
-      <span>${esc(label)}</span>${ic14('chevd', 'fnt')}</button>`);
-    b.onclick = (ev) => {
-      ev.stopPropagation();
-      S.cnMenu = S.cnMenu === key ? null : key;
-      render();
-    };
-    wrap.appendChild(b);
-    if (S.cnMenu !== key) return wrap;
-
-    const pop = el('<div class="cn-menu"></div>');
-    options.forEach(o => {
-      const it = el(`<button type="button" class="cn-menu-i ${o.v === cur ? 'on' : ''}">
-        <span class="cn-menu-c">${o.v === cur ? ic14('check') : ''}</span>
-        <span class="f1">${esc(o.label)}</span>
-        <span class="cn-menu-n">${o.count}</span></button>`);
-      it.onclick = (ev) => { ev.stopPropagation(); S.cnMenu = null; pick(o.v); };
-      pop.appendChild(it);
-    });
-    wrap.appendChild(pop);
-    setTimeout(() => {
-      const off = () => { if (S.cnMenu === key) { S.cnMenu = null; render(); } };
-      document.addEventListener('click', off, { once: true });
-    }, 0);
-    return wrap;
+  /* 표 한 칸에 들어가는 연결 확인 결과. 긴 설명은 title 과 상세 패널이 맡는다. */
+  function cnCheckCell(j) {
+    if (CHECKING && CHECKING.id === j.id) return '<span class="cn-mute">확인 중…</span>';
+    const c = CHECK[j.id];
+    if (!c || c.state === 'skip') return '<span class="cn-mute">미확인</span>';
+    if (c.state === 'err') return `<span class="cn-bad" title="${esc(c.msg)}">${esc(c.at)} 응답 없음</span>`;
+    return `<span class="cn-mute">${esc(c.at)} ${c.state === 'empty' ? '자료 없음' : '정상'}</span>`;
   }
 
-  /* 목록 카드 — 머리(이름·적재 대상·상태) / 본문(적재·연결·최근 실행) / 바닥(쓰임·수정) */
-  function cnListCard(j) {
-    const st = cnState(j);
-    const cfg = j.config || {};
-    const models = cnModels(j);
-    const pipes = cnPipes(j);
-    const cols = (j.columns || []).length;
+  function cnUse(j) {
+    const m = cnModels(j).length, p = cnPipes(j).length;
+    return [m && `모델 ${m}`, p && `파이프라인 ${p}`].filter(Boolean).join(' · ') || '없음';
+  }
 
-    const secondRow = j.kind === 'api'
-      ? ['인증', `${esc(AUTH_LABEL[(cfg.auth || {}).kind || ''] || '없음')}`
-          + ((cfg.auth || {}).kind ? ` <span class="cn-mute">· 저장됨</span>` : '')]
-      : ['파일 형식', `${cfg.format === 'jsonl' ? 'JSON Lines' : 'CSV'}`
-          + (cfg.format === 'jsonl' ? '' : ` <span class="cn-mute">· 구분자 «${esc(cfg.delimiter || ',')}»</span>`)];
+  function cnRow(j) {
+    const tr = el(`<tr class="${S.openIng === j.id ? 'is-selected' : ''}">
+      <td class="wc-table__check"><input type="checkbox" aria-label="${esc(j.name)} 선택" ${S.cnPick[j.id] ? 'checked' : ''}></td>
+      <td><button class="cn-nm" title="${esc(j.name)}"><i>${ic(ckOf(j).icon)}</i><b>${esc(j.name)}</b></button></td>
+      <td class="mono" title="${esc(j.phys)}">${esc(j.phys)}</td>
+      <td>${esc(LOAD_MODE[j.mode] || j.mode)} · 컬럼 ${(j.columns || []).length}개</td>
+      <td class="cn-mute">${esc(cnAuthLabel(j))}</td>
+      <td>${cnCheckCell(j)}</td><td>${cnRunLine(j, true)}</td>
+      <td class="cn-mute">${esc(cnUse(j))}</td><td>${cnBadge(cnState(j))}</td></tr>`);
+    $('input', tr).onchange = (e) => {
+      if (e.target.checked) S.cnPick[j.id] = true; else delete S.cnPick[j.id];
+      render();
+    };
+    tr.onclick = (e) => { if (!e.target.closest('.wc-table__check')) cnOpen(j); };
+    return tr;
+  }
 
-    const card = el(`<div class="wc-card cn-lc">
-      <div class="wc-card__head">
-        <div style="min-height:0">
-          <span class="wc-card__title trunc">${esc(j.name)}</span>
-          <span class="wc-card__sub mono trunc">${esc(j.phys)}</span></div>
-        ${cnBadge(st)}</div>
-      <div class="wc-card__body cn-lc-b">
-        <span class="cn-lc-k">적재 방식</span>
-        <span class="cn-lc-v">${esc(LOAD_MODE[j.mode] || j.mode)}
-          <span class="cn-mute">· 컬럼 ${cols}개</span></span>
-        <span class="cn-lc-k">${esc(secondRow[0])}</span><span class="cn-lc-v">${secondRow[1]}</span>
-        <span class="cn-lc-k">연결 확인</span><span class="cn-lc-v">${cnCheckLine(j)}</span>
-        <span class="cn-lc-k">최근 실행</span><span class="cn-lc-v">${cnRunLine(j)}</span>
-      </div>
-      <div class="wc-card__foot cn-lc-f">
-        <span class="cn-mute">${models.length
-          ? `데이터 모델 <b style="color:var(--w-accent)">${models.length}</b>개가 사용`
-            + (pipes.length ? ` · 파이프라인 <b style="color:var(--w-accent)">${pipes.length}</b>개` : '')
-          : '아직 쓰는 데이터 모델이 없습니다'}</span>
-        <span class="cn-mute">${j.updated_at ? esc(cnAt(j.updated_at).slice(0, 10)) + ' 수정' : ''}</span>
-      </div></div>`);
-    card.onclick = () => openIngTab(j.id);
-    return card;
+  async function cnDeleteMany(jobs) {
+    const ok = await confirmModal({
+      title: '커넥터 삭제',
+      body: `${jobs.map(j => j.name).join(', ')} — ${jobs.length}개를 삭제합니다. 이미 적재된 테이블은 그대로 유지됩니다.`,
+      ok: '삭제', danger: true, tone: 'warn',
+    });
+    if (!ok) return;
+    let n = 0;
+    try {
+      for (const j of jobs) { await api(`/ingest/jobs/${enc(j.id)}`, { method: 'DELETE' }); delete S.cnPick[j.id]; n++; }
+      toast(`${n}개를 삭제했습니다.`);
+    } catch (e) { fail(e); }
+    if (!n) return;
+    await loadIngest();
+    await boot({ keep: true });
+    render();
   }
 
   ingListView = function () {
-    const wrap = el(`<div class="f1 col cn-scroll"><div class="cn-page"></div></div>`);
-    const page = $('.cn-page', wrap);
-
-    /* ── 머리 ── */
-    const head = el(`<div class="cn-head">
-      <div class="cn-head-t">
-        <div><h1 class="page-t">수집 커넥터</h1>
-          <p class="page-d">전체 ${ING.length}개 · 원본을 그대로 <span class="mono">raw</span> 스키마에 적재합니다.</p></div>
-        <div class="row g6" style="flex:none"></div></div></div>`);
-    const acts = $('.cn-head-t .row', head);
-    acts.appendChild(CHECKING
-      ? cnBtn(`확인 중… ${CHECKING.done}/${CHECKING.total}`, 'secondary', 'rot', null,
-              { size: 'md', off: true })
-      : cnBtn('연결 일괄 확인', 'secondary', 'link', () => cnCheckAll(), { size: 'md' }));
-    acts.appendChild(cnBtn('커넥터 만들기', 'primary', 'plus', () => openWizard(null), { size: 'md' }));
-    page.appendChild(head);
-
-    const body = el('<div class="cn-body"></div>');
-    page.appendChild(body);
+    const main = el('<main class="wc-shell__main cn-scroll" data-k="list"></main>');
+    const body = qHead(main, {
+      title: '수집 커넥터',
+      sub: `전체 ${ING.length}개`,
+      actions: [CHECKING
+        ? cnBtn(`확인 중… ${CHECKING.done}/${CHECKING.total}`, 'secondary', 'rot', null, { size: 'md', off: true })
+        : ING.length && cnBtn('연결 일괄 확인', 'secondary', 'link', () => cnCheckAll(), { size: 'md' })],
+    });
 
     /* ── 빈 화면 ── */
     if (!ING.length) {
       const empty = el(`<div class="wc-card cn-empty">
         <span class="cn-empty-i">${ic('link')}</span>
-        <div class="t13 b6">아직 커넥터가 없습니다.</div>
+        <div class="t13 b6">커넥터가 없습니다.</div>
         <div class="t12 fnt cn-empty-d">
-          외부 데이터에 연결해 커넥터를 만들면, 적재된 테이블이 <b>SOURCE</b> 가 됩니다.<br>
-          그 SOURCE 를 입력으로 데이터 모델을 만드는 것이 다음 단계입니다.<br>
-          커넥터는 가공하지 않습니다 — 원본 그대로 넣고, 정제는 데이터 모델이 맡습니다.</div>
+          적재한 테이블은 <b>SOURCE</b> 로 등록되며 데이터 모델의 입력으로 사용합니다.<br>
+          원본 그대로 적재하며, 정제는 데이터 모델에서 처리합니다.</div>
       </div>`);
-      empty.appendChild(cnBtn('커넥터 만들기', 'primary', 'plus', () => openWizard(null), { size: 'md' }));
+      empty.appendChild(cnBtn('커넥터 생성', 'primary', 'plus', () => openWizard(null), { size: 'md' }));
       body.appendChild(empty);
-      return wrap;
+      return main;
     }
+
+    const by = (st) => ING.filter(j => cnState(j) === st);
+    const kindN = (k) => ING.filter(j => j.kind === k).length;
+    const bad = by('err');
+    const last = ING.map(j => (j.lastRun || {}).end || (j.lastRun || {}).start || '').sort().pop();
+    const kp = el('<div class="kpis"></div>');
+    kp.appendChild(qKpi('커넥터', ING.length, CKINDS.map(k => `${CK[k].label} ${kindN(k)}`).join(' · ')));
+    kp.appendChild(qKpi('연결 정상', by('ok').length, `전체 ${ING.length}개 중`));
+    kp.appendChild(qKpi('연결 실패', bad.length,
+      bad.length ? bad.slice(0, 2).map(j => j.name).join(', ') + (bad.length > 2 ? ` 외 ${bad.length - 2}개` : '') : '실패한 커넥터 없음',
+      { tone: bad.length ? 'var(--w-danger)' : '', go: bad.length ? () => { S.cnFStat = 'err'; render(); } : null }));
+    kp.appendChild(qKpi('최근 실행', last ? hhmm(last) : '—', last ? fmtDT(last).slice(0, 10) : '실행 이력 없음'));
+    body.appendChild(kp);
 
     /* ── 안내 줄 — 이 화면과 파이프라인의 경계 ── */
     if (S.cnNotice) {
-      const note = el(`<div class="cn-note">
-        ${ic14('info')}
-        <span class="f1">커넥터는 연결과 적재 규칙만 정의합니다.
-          수집 주기와 실행은 데이터 파이프라인에서 관리합니다.</span></div>`);
-      const gotoPipe = cnBtn('파이프라인으로 이동', 'text', null, () => go('pipeline'));
-      note.appendChild(gotoPipe);
-      const x = el(`<button class="iconbtn" title="이 안내 접기">${ic14('x')}</button>`);
+      const note = el(`<div class="note info cn-note">${ic14('info')}
+        <span class="f1">커넥터는 연결과 적재 규칙만 정의합니다. 수집 주기와 실행은 데이터 파이프라인에서 관리합니다.</span></div>`);
+      note.appendChild(cnBtn('파이프라인으로 이동', 'text', null, () => go('pipeline')));
+      const x = el(`<button class="iconbtn" title="안내 닫기" aria-label="안내 닫기">${ic14('x')}</button>`);
       x.onclick = () => { S.cnNotice = false; render(); };
       note.appendChild(x);
       body.appendChild(note);
     }
 
-    /* ── 거르기 ── */
+    /* ── 거르기 + 표 ── */
     const q = (S.cnQ || '').trim().toLowerCase();
-    const byQ = (j) => !q || j.name.toLowerCase().includes(q)
-      || String(j.phys || '').toLowerCase().includes(q);
-    const shown = ING.filter(j => byQ(j)
-      && (S.cnFKind === 'all' || j.kind === S.cnFKind)
-      && (S.cnFStat === 'all' || cnState(j) === S.cnFStat));
+    const inKind = ING.filter(j => (S.cnFKind === 'all' || j.kind === S.cnFKind)
+      && (!q || j.name.toLowerCase().includes(q) || String(j.phys || '').toLowerCase().includes(q)));
+    const nOf = (s) => inKind.filter(j => cnState(j) === s).length;
+    if (S.cnFStat !== 'all' && !nOf(S.cnFStat) && !by(S.cnFStat).length) S.cnFStat = 'all';
+    const shown = inKind.filter(j => S.cnFStat === 'all' || cnState(j) === S.cnFStat);
 
-    const bar = el(`<div class="cn-filter">
-      <div class="wc-input wc-input--md cn-fsrch">
-        <span class="wc-input__affix">${ic14('search', 'fnt')}</span>
-        <input class="wc-input__el" id="cnQ" placeholder="커넥터명 또는 적재 대상 검색"
-          value="${esc(S.cnQ || '')}"></div></div>`);
-
-    const kindCounts = { all: ING.length };
-    CKINDS.forEach(k => { kindCounts[k] = ING.filter(j => j.kind === k).length; });
-    bar.appendChild(cnMenuBtn('kind',
-      S.cnFKind === 'all' ? '유형 전체' : CK[S.cnFKind].label,
-      [{ v: 'all', label: '유형 전체', count: kindCounts.all }]
-        .concat(CKINDS.map(k => ({ v: k, label: CK[k].label, count: kindCounts[k] }))),
-      S.cnFKind, (v) => { S.cnFKind = v; render(); }));
-
-    const statCounts = { all: ING.length };
-    CSTS.forEach(s => { statCounts[s] = ING.filter(j => cnState(j) === s).length; });
-    bar.appendChild(cnMenuBtn('stat',
-      S.cnFStat === 'all' ? '연결 상태 전체' : CST[S.cnFStat].label,
-      [{ v: 'all', label: '연결 상태 전체', count: statCounts.all }]
-        .concat(CSTS.filter(s => statCounts[s]).map(s => ({ v: s, label: CST[s].label, count: statCounts[s] }))),
-      S.cnFStat, (v) => { S.cnFStat = v; render(); }));
-
-    body.appendChild(bar);
-    const inp2 = $('#cnQ', bar);
-    inp2.oninput = (e) => {
+    const card = el(`<section class="wc-card cn-list"><div class="cn-filter">
+      <div class="srch">${ic('search')}<input class="inp" id="cnQ" aria-label="커넥터 검색"
+        placeholder="커넥터명 또는 적재 대상 검색" value="${esc(S.cnQ || '')}"></div></div></section>`);
+    const bar = $('.cn-filter', card);
+    /* 정상·실패·미확인은 늘 보이고, 나머지 둘은 있을 때만 — 없는 상태의 칩은 소음이다 */
+    const sts = CSTS.filter(s => !['run', 'off'].includes(s) || by(s).length);
+    bar.appendChild(fChips('연결 상태', [['전체', inKind.length]].concat(sts.map(s => [CST[s].label, nOf(s), s === 'err' ? 'err' : ''])),
+      S.cnFStat === 'all' ? '전체' : CST[S.cnFStat].label,
+      v => { S.cnFStat = CSTS.find(s => CST[s].label === v) || 'all'; render(); }));
+    const ty = el(`<select class="sel" aria-label="유형"><option value="all">유형 전체</option>${
+      CKINDS.map(k => `<option value="${k}" ${S.cnFKind === k ? 'selected' : ''}>${CK[k].label}</option>`).join('')}</select>`);
+    ty.onchange = () => { S.cnFKind = ty.value; render(); };
+    bar.appendChild(ty);
+    const clear = () => { S.cnQ = ''; S.cnFKind = S.cnFStat = 'all'; render(); };
+    bar.appendChild(el(`<span class="cn-hits">조회 <b>${shown.length}</b>건</span>`));
+    if (q || S.cnFKind !== 'all' || S.cnFStat !== 'all') bar.insertBefore(cnBtn('필터 초기화', 'text', null, clear), bar.lastChild);
+    body.appendChild(card);
+    const inp = $('#cnQ', bar);
+    inp.oninput = (e) => {
       S.cnQ = e.target.value;
       const c = e.target.selectionStart;
       render();
@@ -523,26 +472,42 @@
       if (i2) { i2.focus(); i2.setSelectionRange(c, c); }
     };
 
-    /* ── 유형별 구획 ── */
     if (!shown.length) {
-      body.appendChild(el(`<div class="cn-none">${ic('search')}
-        <span class="t13 b6">조건에 맞는 커넥터가 없습니다.</span>
-        <span class="t12 fnt">검색어나 거르기를 바꿔 보세요.</span></div>`));
-      return wrap;
+      const e = el(`<div class="empty" style="padding:40px">${ic('search')}
+        <span class="empty-t">조건에 맞는 커넥터가 없습니다.</span></div>`);
+      e.appendChild(cnBtn('필터 초기화', 'secondary', null, clear));
+      card.appendChild(e);
+      return main;
     }
 
+    const t = qTable([{ check: true }, { label: '커넥터', w: 160 }, { label: '적재 대상' }, { label: '적재 방식', w: 140 }, { label: '인증', w: 84 },
+      { label: '연결 확인', w: 130 }, { label: '최근 실행', w: 180 }, { label: '사용처', w: 150 }, { label: '상태', w: 100 }], 'compact', true);
+    t.classList.add('q-flushtable', 'cn-tb', 'wc-table--clickable');
+    const all = shown.every(j => S.cnPick[j.id]);
+    const allBox = el(`<input type="checkbox" aria-label="보이는 커넥터 모두 선택" ${all ? 'checked' : ''}>`);
+    allBox.indeterminate = !all && shown.some(j => S.cnPick[j.id]);
+    allBox.onchange = () => { shown.forEach(j => { if (all) delete S.cnPick[j.id]; else S.cnPick[j.id] = true; }); render(); };
+    $('th', t).appendChild(allBox);
     CKINDS.forEach(kind => {
       const items = shown.filter(j => j.kind === kind).sort((a, b) => a.name.localeCompare(b.name));
       if (!items.length) return;
-      body.appendChild(el(`<div class="cn-sec">
-        ${ic14(CK[kind].icon, 'fnt')}<h2 class="cn-sec-t">${CK[kind].label}</h2>
-        <span class="cn-sec-n">${items.length}개</span>
-        <span class="cn-sec-l"></span></div>`));
-      const grid = el('<div class="cn-grid"></div>');
-      items.forEach(j => grid.appendChild(cnListCard(j)));
-      body.appendChild(grid);
+      qBody(t).appendChild(el(`<tr class="cn-grp"><td></td><td colspan="8">${CK[kind].label} <span>${items.length}개</span></td></tr>`));
+      items.forEach(j => qBody(t).appendChild(cnRow(j)));
     });
-    return wrap;
+    card.appendChild(t);
+
+    /* ── 고른 것에 할 일 ── */
+    const picked = ING.filter(j => S.cnPick[j.id]);
+    if (picked.length) {
+      const foot = el(`<div class="cn-sel"><b>${picked.length}개 선택됨</b></div>`);
+      const api = picked.filter(j => j.kind === 'api');
+      foot.appendChild(cnBtn('연결 확인', 'secondary', 'link', () => cnCheckAll(picked),
+        { off: !api.length || !!CHECKING, title: api.length ? '' : '파일 커넥터는 연결 확인 대상이 아닙니다.' }));
+      foot.appendChild(cnBtn('삭제', 'secondary', 'trash', () => cnDeleteMany(picked)));
+      foot.appendChild(cnBtn('선택 해제', 'text', null, () => { S.cnPick = {}; render(); }));
+      card.appendChild(foot);
+    }
+    return main;
   };
 
 
@@ -573,9 +538,7 @@
       body.innerHTML = '';
 
       body.appendChild(el(`<div class="t12 fnt" style="line-height:1.7">
-        커넥터는 여기 등록한 자격증명을 <b>가리키기만</b> 합니다. 값은 커넥터에
-        복사되지 않으므로, 키를 새로 받으면 이곳만 고치면 그 키를 쓰는 커넥터가
-        모두 함께 바뀝니다.</div>`));
+        커넥터는 등록된 자격증명을 <b>참조</b> 합니다. 자격증명 변경 시 연결된 모든 커넥터에 적용됩니다.</div>`));
 
       if (!CREDS.length) {
         body.appendChild(el(`<div class="t12 fnt" style="padding:14px 0">등록된 자격증명이 없습니다.</div>`));
@@ -588,26 +551,26 @@
               <div class="wc-list__desc">${esc(CRED_KIND[c.kind] || c.kind)}${
                 c.param ? ` · <span class="mono">${esc(c.param)}</span>` : ''} · ${credExpiry(c)}</div>
               ${c.usedBy.length ? `<div class="wc-list__desc cn-mute">커넥터 ${c.usedBy.length}개가 사용 — ${esc(c.usedBy.slice(0, 3).join(', '))}</div>`
-                : '<div class="wc-list__desc cn-mute">쓰는 커넥터 없음</div>'}
+                : '<div class="wc-list__desc cn-mute">사용 커넥터 없음</div>'}
             </div>
             <span class="row g4" style="flex:none"></span></div>`);
           const acts = $('.row.g4', row);
           if (onPick) {
-            acts.appendChild(cnBtn('고르기', 'primary', null, () => { close(); onPick(c); }));
+            acts.appendChild(cnBtn('선택', 'primary', null, () => { close(); onPick(c); }));
           }
           acts.appendChild(cnBtn('수정', 'secondary', null, () => { editing = c.id; paint(); }));
-          const del = el(`<button class="iconbtn" title="지우기">${ic14('trash')}</button>`);
+          const del = el(`<button class="iconbtn" title="삭제">${ic14('trash')}</button>`);
           del.onclick = async () => {
             const ok = await confirmModal({
               title: '자격증명 삭제',
-              body: `${c.name} 을(를) 지웁니다.`
-                + (c.usedBy.length ? ` 지금 커넥터 ${c.usedBy.length}개가 쓰고 있어 지울 수 없습니다.` : ''),
+              body: `${c.name} 을(를) 삭제합니다.`
+                + (c.usedBy.length ? ` 커넥터 ${c.usedBy.length}개가 사용 중이므로 삭제할 수 없습니다.` : ''),
               ok: '삭제', danger: true, tone: 'warn',
             });
             if (!ok) return;
             try {
               await api(`/credentials/${enc(c.id)}`, { method: 'DELETE' });
-              toast(`${c.name} 을(를) 지웠습니다.`);
+              toast(`${c.name} 을(를) 삭제했습니다.`);
               await loadCreds(); paint(); render();
             } catch (e) { fail(e); }
           };
@@ -628,7 +591,7 @@
       const cur = editing === 'new' ? null : credById(editing);
       const form = el(`<div class="wz-form" style="border-top:1px solid var(--line-2);padding-top:14px">
         ${fld('이름', inp('crName', cur ? cur.name : '', '예) 공공데이터포털 서비스 키'), { req: true,
-          msg: '어떤 계정의 키인지 알아볼 수 있는 이름으로 적어 주세요.' })}
+          msg: '계정을 식별할 수 있는 이름을 입력해 주세요.' })}
         <div class="wz-row" style="grid-template-columns:200px minmax(0,1fr)">
           ${fld('인증 방식', sel('crKind', cur ? cur.kind : 'param',
             [['param', '쿼리 파라미터'], ['header', '헤더 키'], ['bearer', 'Bearer 토큰']]))}
@@ -637,8 +600,8 @@
         </div>
         <div class="wz-row" style="grid-template-columns:minmax(0,1fr) 200px">
           ${fld('인증 값', `<div class="wc-input wc-input--md"><input class="wc-input__el" type="password"
-            id="crSecret" placeholder="${cur ? '저장됨 — 바꿀 때만 입력' : '인증 값'}"></div>`, {
-            req: !cur, msg: '저장 뒤에는 화면과 API 응답에서 가려집니다.' })}
+            id="crSecret" placeholder="${cur ? '저장됨 — 변경 시에만 입력' : '인증 값'}"></div>`, {
+            req: !cur, msg: '저장 후 화면과 API 응답에서 마스킹됩니다.' })}
           ${fld('만료일', `<div class="wc-input wc-input--md"><input class="wc-input__el" type="date"
             id="crExp" value="${esc(cur && cur.expiresAt ? String(cur.expiresAt).slice(0, 10) : '')}"></div>`, {
             msg: '없으면 비워 두세요.' })}
@@ -696,7 +659,7 @@
       id: j.kind === 'api' ? j.id : null,
       name: `${j.name} 수집`,
       desc: j.kind === 'file'
-        ? '적재 · 파일을 올릴 때 실행'
+        ? '파일 업로드 시 적재'
         : `적재 · ${j.trigger_type === 'manual' ? '수동 실행'
             : `${j.freq || '예약 실행'}${cnPaused(j) ? ' (꺼짐)' : ''}`}`,
       write: true,
@@ -732,13 +695,8 @@
     });
     cnBody(card).appendChild(list);
 
-    const foot = el(`<div class="wc-card__foot cn-cf">
-      <span class="cn-mute">수집 주기·실행은 파이프라인에서 설정합니다.</span></div>`);
-    foot.appendChild(cnBtn('파이프라인 열기', 'text', null, () => {
-      if (j.kind === 'api') openPipeTab(j.id);
-      go('pipeline');
-    }));
-    card.appendChild(foot);
+    card.appendChild(el(`<div class="wc-card__foot cn-cf">
+      <span class="cn-mute">수집 주기·실행은 파이프라인에서 설정합니다.</span></div>`));
     return card;
   }
 
@@ -755,7 +713,7 @@
     const b = cnBody(card);
 
     if (box.loading) { b.appendChild(el('<div class="cn-list-empty">불러오는 중…</div>')); return card; }
-    if (box.err) { b.appendChild(el(`<div class="cn-list-empty">읽지 못했습니다 — ${esc(box.err)}</div>`)); return card; }
+    if (box.err) { b.appendChild(el(`<div class="cn-list-empty">불러오지 못했습니다 — ${esc(box.err)}</div>`)); return card; }
     if (!box.items.length) { b.appendChild(el('<div class="cn-list-empty">이력이 없습니다.</div>')); return card; }
 
     const list = el('<div class="wc-list wc-list--divided"></div>');
@@ -769,28 +727,9 @@
     b.appendChild(list);
 
     const foot = el(`<div class="wc-card__foot cn-cf">
-      <span class="cn-mute">저장할 때마다 그때의 정의를 함께 남깁니다.</span></div>`);
+      <span class="cn-mute">저장 시점의 정의가 기록됩니다.</span></div>`);
     card.appendChild(foot);
     return card;
-  }
-
-  /* ── 더보기 메뉴 — 자주 쓰지 않는 조작 ── */
-  function cnMoreMenu(j, anchor) {
-    const pop = el('<div class="cn-menu cn-more"></div>');
-    const item = (icon, label, fn, danger) => {
-      const b = el(`<button type="button" class="cn-menu-i ${danger ? 'dngr' : ''}">
-        <span class="cn-menu-c">${ic14(icon)}</span><span class="f1">${esc(label)}</span></button>`);
-      b.onclick = () => { pop.remove(); fn(); };
-      return b;
-    };
-    pop.appendChild(item('flow', '파이프라인에서 보기', () => {
-      if (j.kind === 'api') openPipeTab(j.id);
-      go('pipeline');
-    }));
-    pop.appendChild(item('rot', '수집 데이터 다시 읽기', () => { delete PREV[j.id]; render(); }));
-    pop.appendChild(item('trash', '커넥터 삭제', () => ingDelete(j), true));
-    anchor.appendChild(pop);
-    setTimeout(() => document.addEventListener('click', () => pop.remove(), { once: true }), 0);
   }
 
   ingDetailView = function (j) {
@@ -799,26 +738,48 @@
     const sc = j.scope || {};
     const cols = j.columns || [];
     const src = cnSource(j);
+    const chk = CHECK[j.id];
 
-    const wrap = el(`<div class="f1 col" style="min-height:0">
-      <div class="f1 col cn-scroll"><div class="cn-page"></div></div></div>`);
-    const page = $('.cn-page', wrap);
+    const wrap = el(`<aside class="cn-panel" tabindex="-1" aria-label="커넥터 상세">
+      <div class="cn-ph"><span class="cn-nm"><i>${ic(ckOf(j).icon)}</i></span>
+        <h2 title="${esc(j.name)}">${esc(j.name)}</h2>${cnBadge(st)}
+        <button class="iconbtn sp" title="닫기" aria-label="패널 닫기">${ic('x')}</button></div>
+      <div class="cn-pb cn-scroll" data-k="${esc(j.id)}"></div><div class="cn-pf"></div></aside>`);
+    $('.cn-ph .iconbtn', wrap).onclick = cnClose;
+    wrap.onkeydown = (e) => { if (e.key === 'Escape') cnClose(); };
+    const main = $('.cn-pb', wrap);
 
-    /* ── 머리 ── */
-    const head = el(`<div class="cn-head">
-      <div class="cn-head-t">
-        <div style="min-width:0">
-          <div class="row g8" style="align-items:center;flex-wrap:wrap">
-            <h1 class="cn-h2 trunc">${esc(j.name)}</h1>
-            <span class="wc-badge cn-kb">${esc(ckOf(j).label)}</span>
-            ${cnBadge(st)}</div>
-          <p class="page-d mono">${esc(j.phys)}</p></div>
-        <div class="row g6" style="flex:none;position:relative"></div></div></div>`);
-    const acts = $('.cn-head-t .row.g6', head);
+    /* ── 요약 ── */
+    if (chk && chk.state === 'err') {
+      main.appendChild(el(`<div class="note err">${ic14('warn')}<span>연결 확인에서 원천이 응답하지 않았습니다.
+        주소와 자격증명을 확인해 주세요. <span class="cn-mute">${esc(chk.msg)}</span></span></div>`));
+    }
+    main.appendChild(cnKv([
+      ['적재 대상', `<span class="mono cn-break">${esc(j.phys)}</span>`],
+      ['유형', esc(ckOf(j).label)],
+      ['적재 방식', `${esc(LOAD_MODE[j.mode] || j.mode)} <span class="cn-mute">· 컬럼 ${cols.length}개</span>`],
+      ['인증', esc(cnAuthLabel(j))],
+      ['연결 확인', cnCheckLine(j)],
+      ['최근 실행', cnRunLine(j)],
+      ['사용처', esc(cnUse(j))],
+    ]));
+    const links = el('<div class="cn-links"></div>');
+    const link = (svc, label, fn) => {
+      const b = el(`<button>${svcIcon(svc, 20)}<span>${label}</span>${ic14('chev')}</button>`);
+      if (fn) b.onclick = fn; else { b.disabled = true; b.title = '적재 이력이 없습니다.'; }
+      links.appendChild(b);
+    };
+    link('pipeline', '데이터 파이프라인에서 보기', () => { if (j.kind === 'api') openPipeTab(j.id); go('pipeline'); });
+    link('modeling', '데이터 모델에서 보기', src && (() => {
+      go('modeling', src.id); S.dockTab = 'preview'; S.dockMin = false; render();
+    }));
+    main.appendChild(links);
 
-    acts.appendChild(cnBtn(j.kind === 'file' ? '파일 올리기' : '지금 실행',
+    /* ── 할 일 ── */
+    const acts = $('.cn-pf', wrap);
+    acts.appendChild(cnBtn('편집', 'secondary', 'pen', () => openWizard(j), { size: 'md' }));
+    acts.appendChild(cnBtn(j.kind === 'file' ? '파일 업로드' : '지금 실행',
       'secondary', j.kind === 'file' ? 'save' : 'play', () => ingRunNow(j), { size: 'md' }));
-
     const testBtn = cnBtn('연결 테스트', 'secondary', 'link', async function () {
       const b = this;
       b.disabled = true;
@@ -828,31 +789,19 @@
       const r = await cnCheck(j);
       delete PREV[j.id];
       if (b.isConnected) { b.disabled = false; label.textContent = prev; }
-      toast(r.state === 'ok' ? `연결됩니다 — 컬럼 ${r.cols}개 · 표본 ${r.rows}건`
+      toast(r.state === 'ok' ? `연결 성공 — 컬럼 ${r.cols}개 · 샘플 ${r.rows}건`
             : r.state === 'skip' ? r.msg
             : r.state === 'empty'
-              ? `연결됩니다 — 다만 이 조건(${cnProbeLine(r).trim() || '조건 없음'})에는 자료가 없습니다.`
-              : `연결하지 못했습니다 — ${r.msg}`,
+              ? `연결 성공 — 조건(${cnProbeLine(r).trim() || '조건 없음'})에 해당하는 데이터 없음`
+              : `연결 실패 — ${r.msg}`,
             r.state === 'err' ? 'err' : '');
       render();
     }, { size: 'md', off: j.kind === 'file' });
-    if (j.kind === 'file') testBtn.title = '파일 커넥터는 붙을 원천이 없습니다 — 올릴 때 그 자리에서 읽습니다.';
+    if (j.kind === 'file') testBtn.title = '파일 커넥터는 연결 확인 대상이 아닙니다.';
     acts.appendChild(testBtn);
-
-    acts.appendChild(cnBtn('수정', 'secondary', 'pen', () => openWizard(j), { size: 'md' }));
-    const more = el(`<button type="button" class="wc-iconbtn wc-iconbtn--md wc-iconbtn--outlined"
-      title="더보기">${ic14('dots')}</button>`);
-    more.onclick = (ev) => { ev.stopPropagation(); cnMoreMenu(j, acts); };
-    acts.appendChild(more);
-    page.appendChild(head);
-
-    /* ── 본문 2단 ── */
-    const body = el('<div class="cn-body cn-2col"></div>');
-    const main = el('<div class="cn-main"></div>');
-    const rail = el('<div class="cn-rail"></div>');
-    body.appendChild(main);
-    body.appendChild(rail);
-    page.appendChild(body);
+    const del = cnBtn('삭제', 'text', null, () => ingDelete(j), { size: 'md' });
+    del.classList.add('sp', 'cn-bad');
+    acts.appendChild(del);
 
     /* ① 연결 정보 — 원본의 «자격증명 관리» 가 여기 붙는다 */
     const credBtn = cnBtn('자격증명 관리', 'ghost', null, () => credModal(null));
@@ -868,7 +817,7 @@
       : cred
         ? `${esc(AUTH_LABEL[authKind])} ${cnTag(cred.name)} ${credExpiry(cred)}`
         : `${esc(AUTH_LABEL[authKind])} ${cnTag((cfg.auth || {}).name || 'Authorization')}`
-          + ' <span class="cn-mute">· 커넥터에 직접 입력됨 — 수정에서 자격증명으로 옮길 수 있습니다</span>';
+          + ' <span class="cn-mute">· 커넥터에 직접 입력됨 — 편집에서 자격증명으로 전환할 수 있습니다</span>';
 
     cnBody(c1).appendChild(cnKv(j.kind === 'api'
       ? [
@@ -883,15 +832,14 @@
           (cfg.page || {}).param
             ? ['페이지 나눔', `<span class="mono">${esc(cfg.page.param)}</span>`
                 + ` <span class="cn-mute">· 한 번에 ${esc(String(cfg.page.size || '—'))}건</span>`]
-            : ['페이지 나눔', '<span class="cn-mute">쓰지 않음 · 한 번만 부릅니다</span>'],
-          ['연결 확인', cnCheckLine(j)],
+            : ['페이지 나눔', '<span class="cn-mute">미사용 · 1회 호출</span>'],
         ]
       : [
           ['파일 형식', cfg.format === 'jsonl' ? 'JSON Lines' : 'CSV'],
           ['시트·구분자', cfg.format === 'jsonl'
             ? '<span class="cn-mute">한 줄에 JSON 하나 · 헤더 없음</span>'
             : `<span class="mono">${esc(cfg.delimiter || ',')}</span> 구분 · 헤더 1행`],
-          ['올리는 방법', '<span class="cn-mute">위 «파일 올리기» 로 그 자리에서 적재합니다. 원본 파일은 보관하지 않습니다.</span>'],
+          ['업로드', '<span class="cn-mute">파일 업로드 시 즉시 적재 · 원본 파일 미보관</span>'],
         ]));
     main.appendChild(c1);
 
@@ -901,14 +849,13 @@
     const dedupeCell = j.dedupe
       ? `<span class="mono">${esc(j.dedupe)}</span> 기준 마지막 값 유지`
         + (j.mode === 'append'
-          ? ' <span class="cn-mute">· 한 번의 적재 안에서만 봅니다</span>'
-          : ' <span class="cn-mute">· 전체 적재라 테이블 전체에 적용됩니다</span>')
+          ? ' <span class="cn-mute">· 1회 적재분에만 적용됩니다</span>'
+          : ' <span class="cn-mute">· 테이블 전체에 적용됩니다</span>')
       : '없음 <span class="cn-mute">· 원본 그대로 적재</span>';
     cnBody(c2).appendChild(cnKv([
-      ['적재 대상', `<span class="mono b6">${esc(j.phys)}</span>`],
       ['적재 방식', `${esc(LOAD_MODE[j.mode] || j.mode)}`
-        + ` <span class="cn-mute">· ${j.mode === 'append' ? '가져온 만큼 뒤에 쌓습니다'
-            : '기존 데이터를 지우고 새로 넣습니다'}</span>`],
+        + ` <span class="cn-mute">· ${j.mode === 'append' ? '기존 데이터에 추가'
+            : '기존 데이터 대체'}</span>`],
       ['중복 기준', dedupeCell],
       j.kind === 'api' ? ['수집 범위', `${esc(SCOPE_MODE[sc.mode || 'full'])}`
         + (sc.mode === 'incremental'
@@ -917,13 +864,12 @@
           : '')] : null,
       (sc.mode === 'incremental' && j.watermark)
         ? ['마지막 수집 지점', `<span class="mono">${esc(j.watermark)}</span>`
-            + ' <span class="cn-mute">· 다음 실행은 여기부터 이어갑니다</span>'] : null,
+            + ' <span class="cn-mute">· 다음 실행 시작 지점</span>'] : null,
       fan.param ? ['반복 파라미터', `<span class="mono">${esc(fan.param)}</span>`
         + ` <span class="cn-mute">· 값 ${(fan.values || []).length}개</span>`] : null,
       j.kind === 'api' ? ['실행 방식', j.trigger_type === 'manual' ? '수동 실행'
         : `예약 실행 <span class="cn-mute">· ${esc(j.freq || '')}</span>`
-          + (cnPaused(j) ? ' <span style="color:var(--w-warning)">· 지금은 꺼져 있습니다</span>' : '')] : null,
-      ['최근 실행', cnRunLine(j)],
+          + (cnPaused(j) ? ' <span style="color:var(--w-warning)">· 예약 꺼짐</span>' : '')] : null,
     ]));
     main.appendChild(c2);
 
@@ -933,9 +879,7 @@
     b3.appendChild(el(`<div class="cn-cols">${cols.length
       ? cols.map(c => `<span class="wc-tag cn-tag mono">${esc(c.name)}</span>`).join('')
       : '<span class="t12 fnt">없음</span>'}</div>`));
-    b3.appendChild(el(`<p class="cn-hint">모두 문자열로 넣습니다.
-      타입을 정하고 값을 다듬는 일은 데이터 모델이 맡습니다 —
-      수집은 원본을 그대로 넣어 언제든 다시 해석할 수 있게 둡니다.</p>`));
+    b3.appendChild(el(`<p class="cn-hint">전체 문자열로 적재합니다. 타입 변환과 정제는 데이터 모델에서 처리합니다.</p>`));
     main.appendChild(c3);
 
     /* ④ 수집 데이터 미리보기 — 적재된 결과를 웨어하우스에서 직접 읽는다 */
@@ -943,7 +887,7 @@
     rf.onclick = () => { delete PREV[j.id]; render(); };
     const p = src ? cnPreview(j) : null;
     const note = el(`<span class="t12 fnt">${!src ? '적재 이력 없음'
-      : p.loading ? '읽는 중…'
+      : p.loading ? '조회 중…'
       : p.err ? '읽지 못함'
       : `${esc(j.phys)} 기준`}</span>`);
     const c4 = el(`<div class="wc-card cn-card">
@@ -957,12 +901,12 @@
     const b4 = $('.wc-card__body', c4);
 
     if (!src) {
-      b4.appendChild(el(`<div class="cn-list-empty">아직 적재된 적이 없습니다.
-        ${j.kind === 'file' ? '파일을 올리면' : '«지금 실행» 을 누르면'} 여기에 들어간 값이 보입니다.</div>`));
+      b4.appendChild(el(`<div class="cn-list-empty">적재 이력이 없습니다.
+        ${j.kind === 'file' ? '파일 업로드 시' : '실행 시'} 적재된 데이터가 표시됩니다.</div>`));
     } else if (p.loading) {
       b4.appendChild(el('<div class="cn-list-empty">불러오는 중…</div>'));
     } else if (p.err) {
-      b4.appendChild(el(`<div class="cn-list-empty">읽지 못했습니다 — ${esc(p.err)}</div>`));
+      b4.appendChild(el(`<div class="cn-list-empty">불러오지 못했습니다 — ${esc(p.err)}</div>`));
     } else if (!p.rows.length) {
       b4.appendChild(el('<div class="cn-list-empty">테이블이 비어 있습니다.</div>'));
     } else {
@@ -973,22 +917,12 @@
             `<td class="mono">${esc(fmtCell(v))}</td>`).join('')}</tr>`).join('')}</tbody>
         </table></div></div>`));
     }
-    /* 원본의 바닥 문장 — «여기 보이는 것이 전부가 아니다» 와 «전체는 어디서 보나» 다.
-       뒤쪽을 글자로만 두지 않고 실제로 그 자리로 가는 단추를 붙인다. */
-    const f4 = el(`<div class="wc-card__foot cn-cf"><span class="cn-mute">${src && p && p.rows && p.rows.length
-      ? `앞 ${p.rows.length}행만 보여줍니다${p.total != null ? ` · 전체 ${Number(p.total).toLocaleString()}행` : ''}. 전체 값은 데이터 모델에서 확인합니다.`
-      : '적재된 값은 데이터 모델에서 확인합니다.'}</span></div>`);
-    f4.appendChild(cnBtn(src ? '데이터 모델에서 보기' : '데이터 모델 만들기', 'text', null, () => {
-      if (!src) return;
-      go('modeling', src.id); S.dockTab = 'preview'; S.dockMin = false; render();
-    }, { off: !src }));
-    c4.appendChild(f4);
+    c4.appendChild(el(`<div class="wc-card__foot cn-cf"><span class="cn-mute">${src && p && p.rows && p.rows.length
+      ? `앞 ${p.rows.length}행만 표시합니다${p.total != null ? ` · 전체 ${Number(p.total).toLocaleString()}행` : ''}. 전체 값은 데이터 모델에서 확인합니다.`
+      : '적재된 값은 데이터 모델에서 확인합니다.'}</span></div>`));
     main.appendChild(c4);
-
-    /* ── 오른쪽: 연결된 파이프라인 · 버전 이력 (원본과 같은 두 장) ── */
-    rail.appendChild(cnPipeCard(j));
-    rail.appendChild(cnVersionCard(j));
-
+    main.appendChild(cnPipeCard(j));
+    main.appendChild(cnVersionCard(j));
     return wrap;
   };
 
@@ -1325,7 +1259,7 @@
       if (i) bar.appendChild(el('<span class="wz-steps-l"></span>'));
       const done = i < st.step, cur = i === st.step;
       const b = el(`<button type="button" class="wz-step ${cur ? 'on' : ''} ${done ? 'done' : ''}"
-        ${st.edit && i === 0 ? 'disabled title="수정에서는 유형을 바꿀 수 없습니다."' : ''}>
+        ${st.edit && i === 0 ? 'disabled title="등록 후에는 유형을 변경할 수 없습니다."' : ''}>
         <span class="wz-step-n">${done ? ic14('check') : `<span class="mono">${i + 1}</span>`}</span>
         <span class="wz-step-l">${esc(s.label)}</span></button>`);
       // 이미 지난 단계로는 되돌아갈 수 있다 — 앞으로는 «다음» 이 검사를 거친다
@@ -1357,15 +1291,15 @@
       }
       if (!st.cols.length) {
         toast(st.prev.state === 'empty'
-          ? '가져온 행이 없어 적재할 컬럼을 아직 모릅니다. 레코드 경로와 조회 조건을 확인해 주세요.'
-          : '연결 테스트로 컬럼을 먼저 확인해야 다음으로 갈 수 있습니다.', 'warn');
+          ? '조회된 행이 없어 적재 컬럼을 확인할 수 없습니다. 레코드 경로와 조회 조건을 확인해 주세요.'
+          : '연결 테스트를 먼저 실행해 주세요.', 'warn');
         return false;
       }
     }
     if (step === 2) {
       if (!st.target.trim()) { toast('적재 대상 테이블 이름을 입력해 주세요.', 'warn'); return false; }
       if (!/^[a-z][a-z0-9_]*$/.test(st.target.trim())) {
-        toast('테이블 이름은 소문자로 시작하고 소문자·숫자·밑줄만 씁니다.', 'warn'); return false;
+        toast('테이블 이름은 소문자로 시작하고 소문자·숫자·밑줄만 사용합니다.', 'warn'); return false;
       }
       const sc = wizScope(st);
       if (sc.mode === 'incremental') {
@@ -1373,10 +1307,10 @@
           ? (!sc.start_param || !sc.end_param) && '시작일·종료일 파라미터 이름'
           : !sc.param && '기준 파라미터 이름';
         if (missing) { toast(`증분 수집의 ${missing}을(를) 입력해 주세요.`, 'warn'); return false; }
-        if (!sc.initial_start) { toast('초기 수집 시작일을 골라 주세요.', 'warn'); return false; }
+        if (!sc.initial_start) { toast('초기 수집 시작일을 선택해 주세요.', 'warn'); return false; }
       }
       if (sc.fanout && !sc.fanout.values.length) {
-        toast('반복 파라미터의 부를 값을 한 줄에 하나씩 적어 주세요.', 'warn'); return false;
+        toast('반복 파라미터의 부를 값을 한 줄에 하나씩 입력해 주세요.', 'warn'); return false;
       }
       if (!sc.fanout && String(st.scope.fanoutValues || '').trim()) {
         toast('반복 파라미터의 이름을 입력해 주세요.', 'warn'); return false;
@@ -1430,12 +1364,11 @@
   function wizKindStep(main) {
     const st = WIZ.st;
     const card = el(`<div class="wc-card cn-card"><div class="wc-card__head">
-      <div style="min-height:0"><span class="wc-card__title">어디에서 가져오나요?</span>
-      <span class="wc-card__sub">유형에 따라 다음 단계에서 물어보는 것이 달라집니다.</span></div></div>
+      <div style="min-height:0"><span class="wc-card__title">커넥터 유형</span></div></div>
       <div class="wc-card__body"><div class="wz-kinds"></div></div></div>`);
     const host = $('.wz-kinds', card);
-    [['api', 'REST API', 'HTTP 로 부르는 주소에서 가져옵니다. 예약 실행으로 주기적으로 받을 수 있습니다.'],
-     ['file', '파일 업로드', 'CSV · JSON Lines 파일을 올려 그 자리에서 적재합니다. 예약 실행은 없습니다.']]
+    [['api', 'REST API', 'HTTP API 에서 수집합니다. 예약 실행을 지원합니다.'],
+     ['file', '파일 업로드', 'CSV · JSON Lines 파일을 업로드해 적재합니다. 예약 실행은 지원하지 않습니다.']]
       .forEach(([k, label, desc]) => {
         const b = el(`<button type="button" class="wz-kind ${st.kind === k ? 'on' : ''}">
           <span class="wz-kind-i">${ic(CK[k].icon)}</span>
@@ -1480,14 +1413,14 @@
         ${fld('메서드', sel('wz_method', st.cfg.method, [['GET', 'GET'], ['POST', 'POST']]))}
         ${fld('요청 주소', inp('wz_url', st.cfg.url, 'https://apis.data.go.kr/...', 'mono'), {
           req: true,
-          msg: `날짜 자리표시자를 쓸 수 있습니다 — <span class="mono">{{ ymd }}</span> ·
+          msg: `날짜 변수: <span class="mono">{{ ymd }}</span> ·
                 <span class="mono">{{ ym }}</span> · <span class="mono">{{ date }}</span>,
-                뒤에 <span class="mono">-1</span> 을 붙이면 하루(ym 은 한 달) 전입니다.`,
+                뒤에 <span class="mono">-1</span> 추가 시 1일(ym 은 1개월) 전`,
         })}</div>`));
 
       f.appendChild(el(`<div class="wz-row" style="grid-template-columns:minmax(0,1fr) 200px">
         ${fld('레코드 경로', inp('wz_record_path', st.cfg.record_path, '예) response.body.items.item', 'mono'), {
-          msg: '응답에서 배열이 시작되는 위치입니다. 응답 자체가 배열이면 비워 두세요.' })}
+          msg: '응답 내 레코드 배열 경로. 응답이 배열이면 비워 두세요.' })}
         ${fld('인증', sel('wzAuthK', a.kind || '', [['', '없음'], ['bearer', 'Bearer 토큰'],
           ['header', '헤더 키'], ['param', '쿼리 파라미터']]))}</div>`));
 
@@ -1503,9 +1436,9 @@
         <div id="wzCredBox" style="${a.credential_id || !st.edit ? '' : 'display:none'}">
           <div class="wz-row" style="grid-template-columns:minmax(0,1fr) auto;align-items:end">
             ${fld('자격증명', sel('wzCred', a.credential_id || '',
-              [['', '— 고르세요 —']].concat(CREDS.map(c =>
+              [['', '— 선택 —']].concat(CREDS.map(c =>
                 [c.id, `${c.name}${c.expiresAt ? ` (${String(c.expiresAt).slice(0, 10).replace(/-/g, '.')} 만료)` : ''}`]))), {
-              msg: '값은 커넥터에 복사되지 않습니다 — 키를 갈면 이 자격증명을 쓰는 커넥터가 모두 함께 바뀝니다.' })}
+              msg: '자격증명 변경 시 연결된 모든 커넥터에 적용됩니다.' })}
             <div id="wzCredMng"></div>
           </div>
         </div>
@@ -1516,10 +1449,9 @@
                     inp('wzAuthN', a.name, a.kind === 'param' ? 'serviceKey' : 'Authorization', 'mono'))}</div>
             ${fld('인증 값', `<div class="wc-input wc-input--md"><input class="wc-input__el" type="password"
               id="wzAuthV" value="${esc(a.token || a.value || '')}"
-              placeholder="${st.edit ? '저장됨 — 바꿀 때만 입력' : '인증 값'}"></div>`, {
-              msg: `인증 값은 저장 뒤 화면과 API 응답에서 가려집니다. 주소에 직접 적으면 가려지지 않으니
-                    인증키는 이 칸에 넣어 주세요. 이미 URL 인코딩된 키(<span class="mono">%2F</span>·<span
-                    class="mono">%3D</span> 가 섞인)를 그대로 붙여 넣어도 다시 인코딩하지 않습니다.` })}
+              placeholder="${st.edit ? '저장됨 — 변경 시에만 입력' : '인증 값'}"></div>`, {
+              msg: `인증 값은 저장 후 마스킹됩니다. 요청 주소에 직접 입력한 키는 마스킹되지 않습니다. URL 인코딩된 키(<span class="mono">%2F</span>·<span
+                    class="mono">%3D</span> 포함)는 그대로 입력하세요.` })}
           </div>
         </div></div>`);
       f.appendChild(auth);
@@ -1559,8 +1491,7 @@
       const pbox = el(`<div class="wz-params">
         <div class="wz-params-h"><span class="wz-f-l">요청 파라미터</span></div>
         <div class="wz-prows" id="wzPRows"></div>
-        <p class="wz-f-m">이름·값을 넣으면 요청에 붙습니다. 값에도 주소와 같은 날짜 자리표시자를
-          쓸 수 있고, <b>비밀</b>로 표시한 값은 저장 뒤 화면과 응답에서 가려집니다.</p></div>`);
+        <p class="wz-f-m">요청에 추가할 이름·값. 날짜 변수를 사용할 수 있으며, <b>비밀</b> 값은 저장 후 마스킹됩니다.</p></div>`);
       const prows = $('#wzPRows', pbox);
       const drawParams = () => {
         prows.innerHTML = '';
@@ -1574,8 +1505,8 @@
             <div class="wc-input wc-input--md"><input class="wc-input__el mono wz-pv"
               value="${esc(p.v)}" placeholder="11680"></div>
             <button type="button" class="wz-ps ${p.secret ? 'on' : ''}"
-              title="${p.secret ? '비밀 — 저장 뒤 가려집니다' : '비밀로 표시'}">${ic14(p.secret ? 'eyeoff' : 'eye')}</button>
-            <button type="button" class="iconbtn wz-pd" title="이 줄 지우기">${ic14('trash')}</button></div>`);
+              title="${p.secret ? '비밀 값 (저장 후 마스킹)' : '비밀 값으로 지정'}">${ic14(p.secret ? 'eyeoff' : 'eye')}</button>
+            <button type="button" class="iconbtn wz-pd" title="행 삭제">${ic14('trash')}</button></div>`);
           $('.wz-ps', r).onclick = () => { wizRead(); st.params[i].secret = !st.params[i].secret; drawParams(); wizSchedule(0); };
           $('.wz-pd', r).onclick = () => { wizRead(); st.params.splice(i, 1); drawParams(); wizSchedule(0); };
           $$('.wc-input__el', r).forEach(x => x.addEventListener('input', () => wizSchedule()));
@@ -1615,8 +1546,8 @@
         wizStepBody();
         wizSchedule(0);
       }, { size: 'md' }), pick.firstChild);
-      f.appendChild(el(fld('표본 파일', '<div id="wzFileSlot"></div>', {
-        msg: '여기서 고른 파일은 컬럼을 확인하는 데만 씁니다. 실제 적재는 저장한 뒤 «파일 올리기» 로 합니다.',
+      f.appendChild(el(fld('샘플 파일', '<div id="wzFileSlot"></div>', {
+        msg: '컬럼 확인용 파일입니다. 적재는 저장 후 파일 업로드로 진행합니다.',
       })));
       $('#wzFileSlot', f).appendChild(pick);
       $('#wz_format', f).onchange = (e) => {
@@ -1642,18 +1573,17 @@
     /* 적재 대상 */
     const c1 = el(`<div class="wc-card cn-card">
       <div class="wc-card__head"><div style="min-height:0">
-        <span class="wc-card__title">적재 대상</span>
-        <span class="wc-card__sub">가져온 원본을 그대로 넣을 자리입니다.</span></div></div>
+        <span class="wc-card__title">적재 대상</span></div></div>
       <div class="wc-card__body wz-form">
         <div class="wz-row" style="grid-template-columns:minmax(0,1fr) 220px">
           ${fld('대상 테이블', `<div class="wc-input wc-input--md">
             <span class="wc-input__affix mono">raw.</span>
             <input class="wc-input__el mono" id="wzTarget" value="${esc(st.target)}"
               placeholder="apt_trade"></div>`, {
-            req: true, msg: '소문자로 시작하고 소문자·숫자·밑줄만 씁니다.' })}
+            req: true, msg: '소문자로 시작하고 소문자·숫자·밑줄만 사용합니다.' })}
           ${fld('적재 방식', sel('wzMode', st.mode,
             [['append', '증분 적재'], ['overwrite', '전체 적재']]), {
-            msg: '<b>증분 적재</b>는 가져온 만큼 뒤에 쌓고, <b>전체 적재</b>는 기존 데이터를 지우고 새로 넣습니다.' })}
+            msg: '<b>증분 적재</b>는 기존 데이터에 추가하고, <b>전체 적재</b>는 기존 데이터를 대체합니다.' })}
         </div>
         <div class="wz-f"><span class="wz-f-l">중복 기준</span>
           <div class="cn-cols" id="wzDedupe"></div>
@@ -1669,7 +1599,7 @@
     const drawDedupe = () => {
       ddHost.innerHTML = '';
       if (!st.cols.length) {
-        ddHost.appendChild(el('<span class="t12 fnt">연결 테스트로 컬럼을 확인하면 고를 수 있습니다.</span>'));
+        ddHost.appendChild(el('<span class="t12 fnt">연결 테스트 후 선택할 수 있습니다.</span>'));
       }
       st.cols.forEach(c => {
         const on = st.dedupe.includes(c.name);
@@ -1684,28 +1614,27 @@
       });
       const h = $('#wzDedupeHint', c1);
       h.innerHTML = !st.dedupe.length
-        ? '고르지 않으면 원본 그대로 넣습니다. 같은 행이 두 번 와도 두 번 쌓입니다.'
-        : `<b>${esc(st.dedupe.join(', '))}</b> 이(가) 같으면 마지막 값만 남깁니다.`
+        ? '미선택 시 중복 행도 그대로 적재합니다.'
+        : `<b>${esc(st.dedupe.join(', '))}</b> 이(가) 같은 행은 마지막 값만 유지합니다.`
           + (st.mode === 'overwrite'
-            ? ' 전체 적재라 테이블 전체에 적용됩니다.'
-            : ' <b>증분 적재에서는 한 번의 적재 안에서만</b> 봅니다 —'
-              + ' 이미 테이블에 있는 행과는 비교하지 않습니다.');
+            ? ' 테이블 전체에 적용됩니다.'
+            : ' <b>증분 적재는 1회 적재분에만</b> 적용됩니다 —'
+              + ' 기존 행과는 비교하지 않습니다.');
     };
     drawDedupe();
     $('#wzMode', c1).addEventListener('change', () => { wizRead(); drawDedupe(); });
 
     if (st.kind === 'file') {
       main.appendChild(el(`<div class="cn-note" style="margin:0">
-        ${ic14('info')}<span class="f1">파일 커넥터는 예약 실행이 없습니다.
-        저장한 뒤 상세에서 «파일 올리기» 를 누르면 그 자리에서 적재합니다.</span></div>`));
+        ${ic14('info')}<span class="f1">파일 커넥터는 예약 실행을 지원하지 않습니다.
+        저장 후 상세에서 파일을 업로드해 적재합니다.</span></div>`));
       return;
     }
 
     /* 수집 범위 */
     const c2 = el(`<div class="wc-card cn-card">
       <div class="wc-card__head"><div style="min-height:0">
-        <span class="wc-card__title">수집 범위</span>
-        <span class="wc-card__sub">원천에서 한 번에 얼마나 끌어올지입니다.</span></div></div>
+        <span class="wc-card__title">수집 범위</span></div></div>
       <div class="wc-card__body wz-form">
         <div class="wz-seg" id="wzScMode">
           <button type="button" data-v="full" class="${s.mode !== 'incremental' ? 'on' : ''}">전체 수집</button>
@@ -1725,11 +1654,11 @@
               ${fld('종료일 파라미터', inp('wzScEp', s.end_param, 'end_date', 'mono'))}</div></div>
           <div id="wzScPoint" style="${s.shape === 'point' ? '' : 'display:none'}">
             ${fld('기준 파라미터', inp('wzScP', s.param, 'DEAL_YMD', 'mono'), {
-              msg: '시작·종료를 못 받는 원천입니다. 구간을 단위로 쪼개 한 칸씩 여러 번 부릅니다.' })}</div>
+              msg: '증분 단위별로 나누어 호출합니다.' })}</div>
           <div class="wz-row" style="grid-template-columns:repeat(2,minmax(0,1fr))">
             ${fld('초기 수집 시작일', `<div class="wc-input wc-input--md">
               <input class="wc-input__el" type="date" id="wzScInit" value="${esc(s.initial_start)}"></div>`)}
-            ${fld('겹쳐 다시 가져올 구간', sel('wzScOv', s.overlap,
+            ${fld('재수집 구간', sel('wzScOv', s.overlap,
               [0, 1, 2, 3, 6].map(n => [n, n === 0 ? '없음' : n + ' 단위 전부터'])))}</div>
           <p class="wz-f-m" id="wzScHint"></p>
         </div></div></div>`);
@@ -1738,18 +1667,17 @@
     /* 반복 파라미터 · 페이지 나눔 */
     const c3 = el(`<div class="wc-card cn-card">
       <div class="wc-card__head"><div style="min-height:0">
-        <span class="wc-card__title">여러 번 부르기</span>
-        <span class="wc-card__sub">한 번의 요청으로 다 오지 않을 때 씁니다.</span></div></div>
+        <span class="wc-card__title">반복 호출</span></div></div>
       <div class="wc-card__body wz-form">
         <div class="wz-row" style="grid-template-columns:220px minmax(0,1fr)">
           ${fld('반복 파라미터', inp('wzFoP', s.fanoutParam, '예) LAWD_CD', 'mono'), {
-            msg: '비워 두면 쓰지 않습니다.' })}
-          ${fld('부를 값', `<div class="wc-input wc-input--md" style="height:auto;padding:0">
+            msg: '미입력 시 사용하지 않습니다.' })}
+          ${fld('반복 값', `<div class="wc-input wc-input--md" style="height:auto;padding:0">
             <textarea class="wc-input__el mono" id="wzFoV" rows="3"
               style="resize:vertical;padding:8px 10px;line-height:1.6"
               placeholder="11680&#10;11110&#10;11170">${esc(s.fanoutValues)}</textarea></div>`, {
-            msg: '한 줄에 하나씩(쉼표도 됩니다). 시간 한 칸마다 이 값들을 모두 부릅니다 — '
-               + '지역처럼 «다음 값» 을 계산할 수 없는 축에 씁니다.' })}
+            msg: '줄바꿈 또는 쉼표로 구분. 증분 단위마다 모든 값을 호출합니다.'
+               + '(예: 지역 코드)' })}
         </div>
         <p class="wz-f-m" id="wzFoHint" style="margin-top:-4px"></p>
         <div class="wz-row" style="grid-template-columns:repeat(3,minmax(0,1fr))">
@@ -1764,23 +1692,22 @@
           ${fld('호출 간 간격', `<div class="wc-input wc-input--md"><input class="wc-input__el"
             type="number" min="0" max="5" step="0.1" id="wzPause"
             value="${esc(String(st.cfg.pause == null ? '' : st.cfg.pause))}" placeholder="0.2"></div>`, {
-            msg: '초. 원천이 초당 호출 수를 제한할 때 씁니다.' })}
+            msg: '단위: 초. 원천의 호출 제한이 있을 때 설정합니다.' })}
           ${fld('한 번에 최대 요청 수', `<div class="wc-input wc-input--md"><input class="wc-input__el"
             type="number" min="0" id="wzMaxCalls" value="${esc(String(s.maxCalls || ''))}"
             placeholder="제한 없음"></div>`, {
-            msg: '넘으면 돈 데까지 적재하고 남은 구간은 다음 실행이 이어갑니다.' })}
+            msg: '초과 시 완료된 구간까지 적재하고, 남은 구간은 다음 실행에서 이어서 수집합니다.' })}
         </div>
-        <p class="wz-f-m">페이지 번호 파라미터를 비우면 한 번만 부릅니다.
-          <b>한 번에 다 오지 않는 원천에서 이것을 비워 두면 나머지가 조용히 사라집니다</b> —
-          오류도 경고도 나지 않고, 그 위에서 계산한 값만 틀립니다.</p>
+        <p class="wz-f-m">페이지 번호 파라미터 미입력 시 1회만 호출합니다.
+          <b>페이지가 나뉘는 원천은 반드시 입력하세요</b> —
+          미입력 시 오류 없이 일부 데이터가 누락됩니다.</p>
       </div></div>`);
     main.appendChild(c3);
 
     /* 실행 방식 — 정하는 것은 여기지만 돌리는 것은 파이프라인이다 */
     const c4 = el(`<div class="wc-card cn-card">
       <div class="wc-card__head"><div style="min-height:0">
-        <span class="wc-card__title">실행 방식</span>
-        <span class="wc-card__sub">저장하면 데이터 파이프라인 화면에서 함께 보입니다.</span></div></div>
+        <span class="wc-card__title">실행 방식</span></div></div>
       <div class="wc-card__body wz-form">
         <div class="wz-row" style="grid-template-columns:repeat(2,minmax(0,1fr))">
           ${fld('실행 방식', sel('wzTrig', st.trigger, [['schedule', '예약 실행'], ['manual', '수동 실행']]))}
@@ -1826,13 +1753,13 @@
           const wm = WIZ.job ? WIZ.job.watermark : null;
           const unit = sc2.unit === 'month' ? '개월' : '일';
           const from = wm
-            ? `${wm}${sc2.overlap ? ` (겹침 ${sc2.overlap}${unit} 적용하면 그 이전부터)` : ''}`
+            ? `${wm}${sc2.overlap ? ` (재수집 구간 ${sc2.overlap}${unit} 적용)` : ''}`
             : (sc2.initial_start || '초기 수집 시작일');
           h.innerHTML = `기준 시점: ${wm
             ? `마지막으로 <b>${esc(wm)}</b> 까지 가져왔습니다.`
-            : '아직 가져온 적이 없어 <b>초기 수집 시작일</b>부터 시작합니다.'}
+            : '수집 이력이 없어 <b>초기 수집 시작일</b>부터 시작합니다.'}
             조회 범위: <b>${esc(from)}</b> ~ <b>실행 시점</b>.
-            ${sc2.shape === 'point' ? '단위마다 한 번씩 나눠 부릅니다(최대 120칸).' : '한 번에 부릅니다.'}`;
+            ${sc2.shape === 'point' ? '단위별로 나누어 호출합니다(최대 120회).' : '한 번에 호출합니다.'}`;
         }
       }
       /* 팬아웃이 붙으면 실제 호출 수가 시간 칸 수 × 값 개수로 늘어난다.
@@ -1841,9 +1768,8 @@
       if (fh) {
         const steps = sc2.mode === 'incremental' && sc2.shape === 'point' ? null : 1;
         fh.innerHTML = !fan ? ''
-          : steps === 1 ? `값 <b>${fan}개</b> → 실행마다 <b>${fan}번</b> 부릅니다.`
-          : `값 <b>${fan}개</b> → 시간 한 칸마다 ${fan}번씩 부릅니다.
-             24칸이면 <b>${(fan * 24).toLocaleString()}번</b>입니다.`;
+          : steps === 1 ? `값 <b>${fan}개</b> → 실행마다 <b>${fan}번</b> 호출합니다.`
+          : `값 <b>${fan}개</b> → 증분 단위마다 ${fan}회 호출. 24개 단위 기준 <b>${(fan * 24).toLocaleString()}번</b>입니다.`;
       }
     }
     scopeHint();
@@ -1854,7 +1780,7 @@
     const st = WIZ.st;
     const cfg = wizCfg(st), sc = wizScope(st);
 
-    const c1 = cnCard('이대로 저장합니다', { sub: '저장하면 raw 원천으로 등록되어 데이터 모델에서 고를 수 있습니다.' });
+    const c1 = cnCard('등록 정보 확인');
     cnBody(c1).appendChild(cnKv([
       ['커넥터명', esc(st.name || '—')],
       ['유형', esc(CK[st.kind].label)],
@@ -1873,7 +1799,7 @@
               (cfg.secret_params || []).includes(k) ? '••••••' : esc(String(cfg.params[k]))}</span></span>`).join('')]
         : null,
       st.kind === 'file' ? ['파일 형식', cfg.format === 'jsonl' ? 'JSON Lines' : `CSV · 구분자 «${esc(cfg.delimiter)}»`] : null,
-      ['적재 대상', `<span class="mono b6">raw.${esc(st.target || '—')}</span>`],
+      ['적재 대상', `<span class="mono b6">${esc(S.rawSchema || 'raw')}.${esc(st.target || '—')}</span>`],
       ['적재 방식', esc(LOAD_MODE[st.mode])],
       ['중복 기준', st.dedupe.length
         ? `<span class="mono">${esc(st.dedupe.join(', '))}</span> 기준 마지막 값 유지`
@@ -1892,12 +1818,11 @@
     b2.appendChild(el(`<div class="cn-cols">${st.cols.length
       ? st.cols.map(c => `<span class="wc-tag cn-tag mono">${esc(c.name)}</span>`).join('')
       : '<span class="t12 fnt">연결 테스트로 컬럼을 확인해 주세요.</span>'}</div>`));
-    b2.appendChild(el(`<p class="cn-hint">모두 문자열로 넣습니다 —
-      타입을 정하고 값을 다듬는 일은 데이터 모델이 맡습니다.</p>`));
+    b2.appendChild(el(`<p class="cn-hint">전체 문자열로 적재합니다. 타입 변환과 정제는 데이터 모델에서 처리합니다.</p>`));
     main.appendChild(c2);
 
     if (st.rows.length) {
-      const c3 = cnCard('가져온 표본', { flush: true,
+      const c3 = cnCard('조회 샘플', { flush: true,
         right: el(`<span class="t12 fnt">${st.sampled}건 중 앞 ${Math.min(5, st.rows.length)}건</span>`) });
       cnBody(c3).appendChild(el(`<div class="wc-table wc-table--compact cn-tbl">
         <div class="wc-table__scroll"><table>
@@ -1909,8 +1834,8 @@
     }
 
     main.appendChild(el(`<div class="cn-note" style="margin:0">${ic14('info')}
-      <span class="f1">저장하면 <span class="mono">raw.${esc(st.target || '…')}</span> 이(가)
-      SOURCE 로 등록됩니다. 수집 주기와 실행 상태는 데이터 파이프라인 화면에서 봅니다.</span></div>`));
+      <span class="f1">저장하면 <span class="mono">${esc(S.rawSchema || 'raw')}.${esc(st.target || '…')}</span> 이(가)
+      SOURCE 로 등록됩니다. 수집 주기와 실행 상태는 데이터 파이프라인에서 관리합니다.</span></div>`));
   }
 
   /* ── 오른쪽 레일 — 연결 테스트 ── */
@@ -1940,17 +1865,17 @@
       f.appendChild(cnBtn('다시 확인', 'secondary', 'rot', () => wizRunPrev(true)));
       b.appendChild(f);
       const foot = el('<div class="wc-card__foot cn-cf"></div>');
-      foot.appendChild(el('<span class="cn-mute">이 컬럼 그대로 저장됩니다.</span>'));
+      foot.appendChild(el('<span class="cn-mute">표시된 컬럼으로 저장됩니다.</span>'));
       card.appendChild(foot);
     } else if (p.state === 'empty') {
       b.appendChild(el(`<div class="t12" style="line-height:1.7">
-        <b>연결은 됐지만 가져온 행이 없습니다.</b><br>
-        <span class="cn-mute">주소는 응답했는데 레코드가 비어 있습니다. 레코드 경로가
+        <b>연결 성공 · 조회된 행 없음</b><br>
+        <span class="cn-mute">응답에 레코드가 없습니다. 레코드 경로가
         맞는지, 조회 조건(요청 파라미터·수집 범위)이 값이 있는 구간을 가리키는지 확인해 주세요.</span></div>`));
       b.appendChild(cnKv([
         ['감지 컬럼', '0개'],
         ['확인 시각', `<span class="cn-mute">${esc(p.at || '')}</span>`],
-        p.kept ? ['저장된 컬럼', `${p.kept}개 <span class="cn-mute">· 그대로 둡니다</span>`] : null,
+        p.kept ? ['저장된 컬럼', `${p.kept}개 <span class="cn-mute">· 유지</span>`] : null,
       ]));
       const f = el('<div class="row g6" style="margin-top:10px"></div>');
       f.appendChild(cnBtn('다시 확인', 'secondary', 'rot', () => wizRunPrev(true)));
@@ -1958,16 +1883,16 @@
     } else if (p.state === 'error') {
       b.appendChild(el(`<div class="wz-err">${esc(p.error)}</div>`));
       if (p.kept) {
-        b.appendChild(el(`<p class="wz-f-m" style="margin-top:10px">저장돼 있던 컬럼
-          <b>${p.kept}개</b>는 그대로 둡니다 — 설정을 되돌려 저장할 수 있습니다.</p>`));
+        b.appendChild(el(`<p class="wz-f-m" style="margin-top:10px">기존 저장 컬럼
+          <b>${p.kept}개</b>는 유지됩니다.</p>`));
       }
       const f = el('<div class="row g6" style="margin-top:10px"></div>');
       f.appendChild(cnBtn('다시 시도', 'secondary', 'rot', () => wizRunPrev(true)));
       b.appendChild(f);
     } else if (p.state === 'loading') {
       b.appendChild(el(`<div class="t12 fnt">${p.slow
-        ? '원천이 아직 응답하지 않습니다. 기다리거나 끊을 수 있습니다.'
-        : '표본을 가져오는 중…'}</div>`));
+        ? '원천 응답 대기 중입니다. 요청을 취소할 수 있습니다.'
+        : '샘플을 가져오는 중…'}</div>`));
       if (p.slow) {
         const f = el('<div class="row g6" style="margin-top:10px"></div>');
         f.appendChild(cnBtn('요청 취소', 'secondary', 'x', () => {
@@ -1979,19 +1904,19 @@
       b.appendChild(el(`<div class="t12 fnt" style="line-height:1.6">${p.state === 'canceled'
         ? '요청을 취소했습니다.'
         : st.kind === 'api'
-          ? '요청 주소를 입력하면 자동으로 한 번 붙어 보고, 그 응답의 컬럼이 곧 적재 컬럼이 됩니다.'
-          : '파일을 선택하면 자동으로 표본을 읽습니다.'}</div>`));
+          ? '요청 주소 입력 시 자동으로 연결을 테스트하고, 응답 컬럼을 적재 컬럼으로 설정합니다.'
+          : '파일 선택 시 샘플을 자동 조회합니다.'}</div>`));
       if (p.state === 'canceled' || wizCanPrev(st)) {
         const f = el('<div class="row g6" style="margin-top:10px"></div>');
-        f.appendChild(cnBtn('지금 확인', 'secondary', 'link', () => wizRunPrev(true)));
+        f.appendChild(cnBtn('연결 확인', 'secondary', 'link', () => wizRunPrev(true)));
         b.appendChild(f);
       }
     }
 
     const note = el(`<div class="wz-rail-note">${ic14('info', 'fnt')}
       <span>${WIZ.st.step === 1
-        ? '연결이 되면 다음 단계에서 적재 대상과 방식을 정합니다.'
-        : '설정을 고치면 이 결과도 다시 확인해 주세요.'}</span></div>`);
+        ? '연결 성공 시 다음 단계로 진행할 수 있습니다.'
+        : '설정 변경 시 연결 테스트를 다시 실행해 주세요.'}</span></div>`);
     const box = el('<div class="col g12"></div>');
     box.appendChild(card);
     box.appendChild(note);
@@ -2014,7 +1939,7 @@
     if (st.step < 3) {
       foot.appendChild(cnBtn('다음', 'primary', null, () => wizGo(st.step + 1), { size: 'md' }));
     } else {
-      const save = cnBtn(st.edit ? '저장' : '커넥터 만들기', 'primary', st.edit ? 'save' : 'plus',
+      const save = cnBtn(st.edit ? '저장' : '커넥터 생성', 'primary', st.edit ? 'save' : 'plus',
         function () { wizSave(this); }, { size: 'md' });
       foot.appendChild(save);
     }
@@ -2025,7 +1950,7 @@
     const st = w.st;
     if (!st.name.trim()) { toast('커넥터 이름을 입력해 주세요.', 'warn'); return; }
     if (!st.target.trim()) { toast('적재 대상 테이블 이름을 입력해 주세요.', 'warn'); return; }
-    if (!st.cols.length) { toast('연결 테스트로 컬럼을 먼저 확인해야 저장할 수 있습니다.', 'warn'); return; }
+    if (!st.cols.length) { toast('연결 테스트를 먼저 실행해 주세요.', 'warn'); return; }
 
     const payload = {
       name: st.name.trim(), kind: st.kind, target: st.target.trim(),
@@ -2040,7 +1965,7 @@
         ? await api(`/ingest/jobs/${enc(w.job.id)}`, { method: 'PATCH', body: JSON.stringify(payload) })
         : await api('/ingest/jobs', { method: 'POST', body: JSON.stringify(payload) });
       toast(w.job ? `${payload.name} 을(를) 저장했습니다.`
-                  : `${payload.name} 을(를) 만들었습니다. ${saved.phys} 원천이 데이터 모델에 등록됩니다.`);
+                  : `${payload.name} 을(를) 생성했습니다. ${saved.phys} 원천이 데이터 모델에 등록됩니다.`);
       wizAbort();
       WIZ = null;
       delete PREV[saved.id];
@@ -2054,14 +1979,12 @@
   function wizView() {
     if (WIZ.node) return WIZ.node;
     const st = WIZ.st;
-    const node = el(`<div class="f1 col" style="min-height:0">
-      <div class="f1 col cn-scroll wz-scroll"><div class="cn-page">
-        <div class="cn-head"><div class="cn-head-t"><div>
-          <h1 class="cn-h2">${st.edit ? '커넥터 수정' : '커넥터 만들기'}</h1>
-          <p class="page-d">연결과 적재 규칙만 정의합니다. 수집 주기와 실행은 데이터 파이프라인에서 설정합니다.</p>
-        </div></div></div>
-        <div class="cn-body" id="wzBody"></div>
-      </div></div></div>`);
+    const node = el('<main class="wc-shell__main cn-scroll" data-k="wiz"></main>');
+    const body = qHead(node, {
+      title: st.edit ? '커넥터 수정' : '커넥터 생성',
+    });
+    body.id = 'wzBody';
+    body.classList.add('wz-body');
     WIZ.node = node;
     wizStepBody();
     return node;
@@ -2076,24 +1999,19 @@
      ============================================================ */
 
   pageIngest = function () {
-    S.openIngs = S.openIngs.filter(id => ingById(id));
     if (S.openIng === 'wiz' && !WIZ) S.openIng = 'list';
-    if (S.openIng !== 'list' && S.openIng !== 'wiz' && !S.openIngs.includes(S.openIng)) S.openIng = 'list';
+    if (S.openIng !== 'wiz' && !ingById(S.openIng)) S.openIng = 'list';
+    /* 상세는 한 번에 하나만 연다 — 수정하던 커넥터만 돌아갈 자리로 남긴다 */
+    const keep = [S.openIng, WIZ && WIZ.job && WIZ.job.id];
+    S.openIngs = ING.map(j => j.id).filter(id => keep.includes(id));
 
-    /* 좌측 사이드바 없이 탭 줄 + 내용 한 벌이다(위 3절). .mod-c 를 그대로 쓰는
-       이유는 그 클래스가 이 화면들의 본문 배경(--bg)과 세로 흐름을 정하기
-       때문이다 — 여기서 다시 만들면 파이프라인과 배경이 어긋난다. */
-    const page = el('<div class="page flush" style="display:flex;flex-direction:column;min-height:0"></div>');
-    const row = el('<div class="mod f1" style="min-height:0"></div>');
-    const main = el('<div class="mod-c f1" style="min-width:0;min-height:0"></div>');
-    main.appendChild(ingTabStrip());
-    if (S.openIng === 'wiz') main.appendChild(wizView());
+    const page = el('<div class="page flush q-shell"></div>');
+    page.appendChild(cnNav());
+    if (S.openIng === 'wiz') page.appendChild(wizView());
     else {
-      const j = S.openIng === 'list' ? null : ingById(S.openIng);
-      main.appendChild(j ? ingDetailView(j) : ingListView());
+      page.appendChild(ingListView());
+      if (S.openIng !== 'list') page.appendChild(ingDetailView(ingById(S.openIng)));
     }
-    row.appendChild(main);
-    page.appendChild(row);
     return page;
   };
 
@@ -2107,32 +2025,15 @@
   };
 
   /* ── 보던 자리 지키기 ────────────────────────────────────────
-     render() 는 페이지를 통째로 다시 만든다. 스크롤 상자(.cn-scroll)도 새 노드라
-     맨 위에서 시작하고, 그래서 상세 아래쪽에서 «수집 데이터 다시 읽기» 를 누르면
-     화면이 최상단으로 튀었다. 누른 버튼은 그대로 있는데 보던 자리만 사라진다.
-
-     새로고침 버튼만의 문제가 아니다 — 연결 테스트, 미리보기 응답 도착,
-     연결 일괄 확인의 매 건마다 render() 가 돈다. 그래서 버튼 하나를 고치지 않고
-     이 화면의 render() 를 감싼다. 모델·파이프라인 화면이 S.__linScroll ·
-     S.__pfScroll 로 하는 것과 같은 일이고, 다만 저장 위치를 여기 두었다.
-
-     **되돌리는 조건은 «같은 것을 계속 보고 있을 때» 다.** 탭을 옮기거나 목록에서
-     커넥터를 열면 다른 화면이므로 맨 위에서 시작해야 한다 — 그때까지 되돌리면
-     새 화면이 엉뚱한 데서 열린다. 그래서 위치와 함께 무엇을 보고 있었는지(key)를
-     적어 두고, 렌더 앞뒤로 그것이 같을 때만 되돌린다. */
-  const cnViewKey = () => (S.page === 'ingest' ? 'ing:' + S.openIng : null);
-
+     render() 는 페이지를 통째로 다시 만들어서 스크롤 상자도 맨 위에서 시작한다.
+     연결 확인의 매 건마다 render() 가 도니, 상자마다 무엇을 보고 있었는지(data-k)를
+     적어 두고 렌더 뒤에 같은 것이 있으면 그 자리로 돌린다. */
   const _render = render;
   render = function () {
-    const before = cnViewKey();
-    const box = before && $('.cn-scroll');
-    const top = box ? box.scrollTop : 0;
-
+    const pos = {};
+    $$('.cn-scroll').forEach(b => { pos[b.dataset.k] = b.scrollTop; });
     _render();
-
-    if (!before || !top || cnViewKey() !== before) return;
-    const now = $('.cn-scroll');
-    if (now) now.scrollTop = top;
+    $$('.cn-scroll').forEach(b => { if (pos[b.dataset.k]) b.scrollTop = pos[b.dataset.k]; });
   };
 
 
@@ -2142,13 +2043,14 @@
   if (typeof HELP === 'object' && HELP.ingest) {
     HELP.ingest.t = '데이터 수집';
     HELP.ingest.items = [
-      '커넥터는 «어디에 붙어 무엇을 raw 어디로 넣는가» 만 정합니다. 수집 주기와 실행 상태는 데이터 파이프라인 화면에서 봅니다.',
-      '「커넥터 목록」 탭이 전체 목록입니다. 이름·적재 대상으로 검색하고 유형·연결 상태로 거를 수 있습니다.',
-      '카드를 누르면 탭으로 열립니다. 탭 앞의 점이 그 커넥터의 연결 상태입니다.',
-      '연결 일괄 확인 을 누르면 REST API 커넥터를 하나씩 실제로 두드려 봅니다. 결과는 이 세션 동안 기억합니다.',
-      '커넥터 만들기 는 4단계입니다 — 유형 선택 → 연결 정보 → 적재 설정 → 확인. 연결 테스트가 찾아낸 컬럼이 곧 적재 컬럼이 됩니다.',
-      '인증키는 반드시 인증 칸이나 요청 파라미터의 «비밀» 로 넣어 주세요. 주소에 직접 적으면 가려지지 않습니다.',
-      '수집은 가공하지 않습니다 — 원본 그대로 문자열로 넣고, 타입과 정제는 데이터 모델이 맡습니다.',
+      '커넥터는 연결 정보와 적재 대상을 정의합니다. 수집 주기와 실행 상태는 데이터 파이프라인에서 관리합니다.',
+      '커넥터 목록에서 이름·적재 대상으로 검색하고 유형·연결 상태로 필터링할 수 있습니다.',
+      '커넥터를 클릭하면 오른쪽에 상세가 열립니다. 실행·연결 테스트·편집·삭제는 상세 하단에서 할 수 있습니다.',
+      '여러 커넥터를 선택해 일괄로 연결을 확인하거나 삭제할 수 있습니다.',
+      '연결 일괄 확인 을 실행하면 모든 REST API 커넥터의 연결을 테스트합니다. 결과는 현재 세션 동안 유지됩니다.',
+      '커넥터 생성 은 4단계입니다 — 유형 선택 → 연결 정보 → 적재 설정 → 확인. 연결 테스트 결과의 컬럼이 적재 컬럼으로 설정됩니다.',
+      '인증키는 인증 항목 또는 비밀 파라미터로 입력하세요. 요청 주소에 입력한 값은 마스킹되지 않습니다.',
+      '원본을 문자열 그대로 적재하며, 타입 변환과 정제는 데이터 모델에서 처리합니다.',
     ];
   }
 })();

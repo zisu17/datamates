@@ -55,9 +55,9 @@ const buildLabel = (n) => (buildCols().find(c => c.name === n) || {}).label || n
 function buildBlocked() {
   const s = BUILD.spec, r = buildRule();
   if (!s.modelId) return '분석할 데이터를 선택해 주세요.';
-  if (s.dimensions.length < r.dims[0]) return `무엇으로 나눌지 ${r.dims[0]}개 이상 골라 주세요.`;
-  if (s.metrics.length < r.metrics[0]) return `무엇을 볼지 ${r.metrics[0]}개 이상 골라 주세요.`;
-  if (s.metrics.some(m => !m.col && m.agg !== 'COUNT')) return '측정값의 컬럼을 골라 주세요.';
+  if (s.dimensions.length < r.dims[0]) return `분할 기준을 ${r.dims[0]}개 이상 선택해 주세요.`;
+  if (s.metrics.length < r.metrics[0]) return `측정값을 ${r.metrics[0]}개 이상 선택해 주세요.`;
+  if (s.metrics.some(m => !m.col && m.agg !== 'COUNT')) return '측정값의 컬럼을 선택해 주세요.';
   const ops = (BUILD.opts && BUILD.opts.ops) || [];
   const bad = s.filters.find(f => {
     if (!f.col) return false;
@@ -85,41 +85,22 @@ async function buildRun() {
 function anaPickData(p) {
   buildLoadOptions();
 
-  /* 헤더는 스크롤 밖에 둔다 — 세로로 움직이는 것은 .ana-scroll 하나뿐이다. */
-  const band = el(`<div class="ana-top inset row" style="align-items:center">
-    <button class="iconbtn" id="pkBack" title="데이터 분석으로">${ic14('chevl')}</button>
-    <div class="f1" style="min-width:0">
-      <h1 class="tt" style="font-size:var(--fs-page)">새 분석</h1>
-      <p class="td">분석할 DATA MART 를 선택하세요.</p>
-    </div>
-    <button class="btn" id="pkAdv" ${BUILD.spec.modelId ? '' : 'disabled'}>
-      ${ic14('ext')}엔진에서 직접 만들기</button>
-    <button class="btn pri" id="pkGo" ${BUILD.spec.modelId ? '' : 'disabled'}>
-      분석 시작${ic14('chev')}</button>
-  </div>`);
-  p.appendChild(band);
-  /* 마법사는 다섯 가지 시각화만 다룬다 — 흐름을 이해시키는 것이 목적이라 그 이상을
-     화면에 두지 않는다. 그런데 히트맵·이중축 콤보처럼 여기서 못 만드는 것이 분명히
-     있고, 그때 «여기서는 안 된다» 로 끝나면 사용자는 길이 막힌다. 엔진의 편집 화면을
-     같은 데이터로 열어 주면 마법사는 좁게 두면서도 막다른 길이 되지 않는다.
-     주소는 프록시를 거치므로 사용자가 엔진 주소를 따로 알 필요는 없다. */
-  $('#pkAdv', band).onclick = () => {
+  /* 마법사는 다섯 가지 시각화만 다룬다. 히트맵·이중축 콤보처럼 여기서 못 만드는 것은
+     엔진의 편집 화면을 같은 데이터로 열어 준다. 주소는 프록시를 거치므로 사용자가
+     엔진 주소를 따로 알 필요는 없다. */
+  const adv = qBtn('분석 엔진에서 생성', 'secondary', () => {
     const ds = (BUILD.cols && BUILD.cols.datasetId)
       || ((BUILD.opts.models || []).find(m => m.id === BUILD.spec.modelId) || {}).datasetId;
-    if (!ds) { toast('이 데이터는 아직 분석 엔진에 동기화되지 않았습니다.', 'warn'); return; }
+    if (!ds) { toast('분석 엔진에 동기화되지 않은 데이터입니다.', 'warn'); return; }
     // 경로에 /superset 을 붙이지 않는다. 프록시는 경로를 그대로 넘기고,
     // 엔진의 /superset/explore/ 는 구 경로라 새 경로로 302 를 내며 되돌아온다.
     window.open(`${ORIGIN}/explore/?datasource_type=table&datasource_id=${ds}`, '_blank');
-  };
-  const scroll = el('<div class="ana-scroll"></div>');
-  const wrap = el('<div class="ana-inner"></div>');
-  scroll.appendChild(wrap); p.appendChild(scroll);
-  p = wrap;
-  $('#pkBack', band).onclick = () => { S.anaView = ''; render(); };
-  $('#pkGo', band).onclick = () => {
-    if (!BUILD.spec.modelId) { toast('분석할 DATA MART 를 선택해 주세요.', 'warn'); return; }
-    S.anaView = 'build'; render();
-  };
+  }, { icon: 'ext' });
+  const go1 = qBtn('분석 시작', 'primary', () => { S.anaView = 'build'; render(); });
+  go1.id = 'pkGo';
+  adv.disabled = go1.disabled = !BUILD.spec.modelId;
+  p = qHead(p, { title: '새 분석', sub: '분석할 DATA MART 를 선택하세요.', actions: [adv, go1],
+    crumbs: [{ label: '전체 대시보드', go: () => { S.anaView = ''; render(); } }, { label: '새 분석' }] });
 
   if (!BUILD.opts) {
     p.appendChild(el(`<div class="ana-empty">${BUILD.error ? esc(BUILD.error) : '불러오는 중…'}</div>`));
@@ -133,9 +114,9 @@ function anaPickData(p) {
   const models = (BUILD.opts.models || []).filter(m => m.group === 'DATA MART');
   if (!models.length) {
     const empty = el(`<div class="ana-empty" style="line-height:1.8">
-      아직 DATA MART 가 없습니다.<br>
-      분석에는 <b>DATA MART 로 지정된 데이터 모델</b>만 쓸 수 있습니다.<br>
-      데이터 모델 화면에서 최종 모델을 골라 「DATA MART 지정」을 눌러 주세요.
+      DATA MART 가 없습니다.<br>
+      분석에는 <b>DATA MART 로 지정된 데이터 모델</b>만 사용할 수 있습니다.<br>
+      데이터 모델 화면에서 최종 모델을 선택해 「DATA MART 지정」을 클릭해 주세요.
       <div style="margin-top:14px"><button class="btn pri" id="pkToModel">
         ${ic14('model')}데이터 모델로 이동</button></div></div>`);
     p.appendChild(empty);
@@ -143,24 +124,19 @@ function anaPickData(p) {
     return;
   }
 
-  const sec = el(`<div class="ana-sec">
-    <div class="ana-sec-h"><span class="t">DATA MART</span>
-      <span class="n">${models.length}</span>
-      <span class="t11 fnt sp">분석에 쓸 수 있는 최종 데이터입니다</span></div></div>`);
   const grid = el('<div class="ana-opts"></div>');
   models.forEach(m => {
     const on = BUILD.spec.modelId === m.id;
     /* 설명은 첫 줄만 — 모델 설명은 여러 줄짜리 문서라 카드에 통째로 들어가면
        무엇을 고르는 화면인지 읽히지 않는다. */
     const line = String(m.desc || '').split('\n')[0].trim();
-    const b = el(`<button class="ana-opt ${on ? 'on' : ''}" data-m="${esc(m.id)}"
+    const b = el(`<button class="ana-opt ${on ? 'on' : ''}" aria-pressed="${on}" data-m="${esc(m.id)}"
       title="${esc(m.name || m.id)}\n${esc(m.phys || '')}">
-      <span class="on1 trunc">${esc(m.name || m.id)}</span>
-      <span class="on2 trunc">${esc(line || m.phys || '')}</span></button>`);
+      ${ANA_ICON}<span class="f1" style="min-width:0"><b class="trunc">${esc(m.name || m.id)}</b>
+      <span class="trunc">${esc(line || m.phys || '')}</span></span></button>`);
     grid.appendChild(b);
   });
-  sec.appendChild(grid);
-  p.appendChild(sec);
+  p.appendChild(grid);
 
   $$('[data-m]', p).forEach(b => b.onclick = () => {
     buildReset(b.dataset.m);
@@ -177,12 +153,12 @@ S.bPick = S.bPick || null;      // 'dim' | 'val' | 'cond' — 열린 선택 모�
 S.bQuery = S.bQuery || '';      // 모달 안 검색어
 
 const B_ZONES = [
-  { key: 'dim',  label: '무엇으로 나눌까요', icon: 'tbl',
-    hint: '기준이 될 항목을 담습니다. 예: 자치구, 면적대' },
-  { key: 'val',  label: '무엇을 볼까요', icon: 'spark',
-    hint: '숫자 항목을 담습니다. 예: 전세가율, 갭' },
+  { key: 'dim',  label: '분할 기준', icon: 'tbl',
+    hint: '예: 자치구, 면적대' },
+  { key: 'val',  label: '측정값', icon: 'spark',
+    hint: '예: 전세가율, 갭' },
   { key: 'cond', label: '조건', icon: 'filter',
-    hint: '조회 범위를 좁힙니다. 담지 않으면 전체 조회' },
+    hint: '미지정 시 전체 조회' },
 ];
 
 /* 담긴 것 — 자리마다 저장 위치가 다르다. */
@@ -208,10 +184,10 @@ function bAdd(key, colName) {
   const s = BUILD.spec, r = buildRule();
   if (key === 'dim') {
     if (s.dimensions.includes(colName)) return;
-    if (s.dimensions.length >= r.dims[1]) { toast(`${r.dims[1]}개까지 담을 수 있습니다.`, 'warn'); return; }
+    if (s.dimensions.length >= r.dims[1]) { toast(`${r.dims[1]}개까지 추가할 수 있습니다.`, 'warn'); return; }
     s.dimensions.push(colName);
   } else if (key === 'val') {
-    if (s.metrics.length >= r.metrics[1]) { toast(`${r.metrics[1]}개까지 담을 수 있습니다.`, 'warn'); return; }
+    if (s.metrics.length >= r.metrics[1]) { toast(`${r.metrics[1]}개까지 추가할 수 있습니다.`, 'warn'); return; }
     s.metrics.push({ col: colName, agg: 'SUM' });
   } else {
     s.filters.push({ col: colName, op: '==', val: '' });
@@ -275,8 +251,8 @@ function bPicker() {
 
   $$('.scrim').forEach(sc => { if ($('.dcb-pmodal', sc)) sc.remove(); });
 
-  const title = key === 'dim' ? '나눌 기준 선택' : key === 'val' ? '볼 값 선택' : '조건 항목 선택';
-  const hint = key === 'cond' ? '담은 항목마다 조건값을 지정합니다.' : '담은 항목은 아래 자리에 쌓입니다.';
+  const title = key === 'dim' ? '분할 기준 선택' : key === 'val' ? '측정값 선택' : '조건 항목 선택';
+  const hint = key === 'cond' ? '항목별 조건값 지정' : '추가한 항목은 아래에 표시됩니다.';
 
   const h = `<div class="modal-h"><span class="modal-t">${title}</span>
       <button class="iconbtn sp" data-close>${ic('x')}</button></div>
@@ -300,13 +276,13 @@ function bPicker() {
       const b = el(`<button class="dcb-pitem ${on ? 'on' : ''}">
         ${ic14(c.role === 'measure' ? 'spark' : 'code', 'fnt')}
         <span class="nm trunc">${esc(c.label)}</span>
-        <span class="st">${on ? '담김' : ''}</span></button>`);
+        <span class="st">${on ? '추가됨' : ''}</span></button>`);
       b.onclick = () => { bAdd(key, c.name); };
       list.appendChild(b);
     });
   });
   if (!list.children.length) {
-    list.appendChild(el('<div class="ana-empty">맞는 필드가 없습니다. 검색어를 줄여 보세요.</div>'));
+    list.appendChild(el('<div class="ana-empty">검색 결과가 없습니다.</div>'));
   }
 
   const srch = $('.dcb-psrch input', m);
@@ -353,13 +329,13 @@ function bResult(host) {
 
     const box = el(`<div class="dcb-empty-wrap">
       <div class="col g6" style="align-items:center">
-        <span class="t1">${why ? '볼 항목을 먼저 담아 주세요.' : '실행하면 결과가 나옵니다.'}</span>
-        <span class="t2">${esc(why || '설정은 저장할 때 함께 보관됩니다.')}</span>
+        <span class="t1">${why ? '조회 항목을 먼저 추가해 주세요.' : '실행 후 결과가 표시됩니다.'}</span>
+        <span class="t2">${esc(why || '설정은 분석과 함께 저장됩니다.')}</span>
       </div>
       <div class="dcb-chks">
-        ${chk('보기 형식', true, (vizLabel && vizLabel.label) || s.viz, false)}
-        ${chk('나눌 기준', dims.length > 0, dims.join(', ') || '선택 필요', true)}
-        ${chk('볼 값', vals.length > 0, vals.join(', ') || '선택 필요', true)}
+        ${chk('시각화 유형', true, (vizLabel && vizLabel.label) || s.viz, false)}
+        ${chk('분할 기준', dims.length > 0, dims.join(', ') || '선택 필요', true)}
+        ${chk('측정값', vals.length > 0, vals.join(', ') || '선택 필요', true)}
         ${chk('조건', conds.length > 0, conds.join(', ') || '없음', false)}
       </div></div>`);
     const run = el(`<button class="btn pri" ${BUILD.running ? 'disabled' : ''}>
@@ -397,15 +373,13 @@ function anaBuild(p) {
         <input class="dcb-name" id="bName" placeholder="분석 이름"
           value="${esc(BUILD.name || '')}">
         <span class="row g6" style="align-items:center;min-width:0">
-          ${grpTag('DATA MART')}
-          <span class="fnt">/</span>
           <span class="dcb-src trunc">${esc(model ? (model.phys || model.id) : '데이터 미선택')}</span>
         </span>
       </div>
     </div>
     <div class="row" style="flex:none;align-items:center">
       <select class="inp sm" id="bDash" style="max-width:190px">
-        <option value="">대시보드에 넣지 않음</option>
+        <option value="">대시보드 미지정</option>
         ${((ANA.data && ANA.data.dashboards) || []).map(d =>
           `<option value="${d.id}">${esc(d.name)}</option>`).join('')}
         <option value="__new">＋ 새 대시보드…</option>
@@ -434,7 +408,7 @@ function anaBuild(p) {
   /* 좌 — 설정 패널 */
   const panel = el('<div class="dcb-panel"></div>');
   const viz = el(`<div class="dcb-viz">
-    <span class="lb">어떻게 볼까요</span>
+    <span class="lb">시각화 유형</span>
     <div class="tiles"></div></div>`);
   const tiles = $('.tiles', viz);
   (BUILD.opts.viz || []).forEach(v => {

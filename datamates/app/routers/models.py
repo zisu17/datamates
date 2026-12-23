@@ -93,7 +93,7 @@ def _validate_or_400(sql: str, self_id: str | None = None) -> dict[str, Any]:
         names = ", ".join(bad)
         raise ApiError(
             "MART_AS_INPUT",
-            f"{names} 은(는) DATA MART 라 다른 모델의 입력으로 쓸 수 없습니다. "
+            f"{names} 은(는) DATA MART 라 다른 모델의 입력으로 사용할 수 없습니다. "
             "DATA MART 는 항상 최종 모델입니다. "
             "이어서 가공하려면 그 마트의 입력 모델을 참조하거나, "
             "먼저 DATA MART 지정을 해제해 주세요.",
@@ -207,12 +207,6 @@ def delete_model(model_id: str) -> dict[str, Any]:
         raise ApiError("MODEL_IN_USE",
                        f"{model_id} 은(는) 파이프라인 {', '.join(used)} 이(가) 사용 중입니다. "
                        "먼저 실행 대상에서 빼 주세요.", {"pipelines": used})
-    if store.semantic_model_get(model_id):
-        raise ApiError(
-            "SEMANTIC_MODEL_IN_USE",
-            f"{model_id} 에 Semantic Model이 정의되어 있습니다. "
-            "메타 관리에서 시멘틱 정의를 먼저 삭제해 주세요.",
-            {"modelId": model_id}, status=409)
     # 마트는 분석이 물고 있을 수 있다. 삭제 경로에서도 같은 규칙을 적용한다 —
     # 해제는 막고 삭제는 되면 규칙이 없는 것과 같다.
     if model_id in store.marts():

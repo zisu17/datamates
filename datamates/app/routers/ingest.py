@@ -23,7 +23,7 @@ from fastapi import APIRouter, Body, UploadFile
 from pydantic import BaseModel, Field
 
 from .. import airflow_client as af
-from .. import daggen, ingest, ingestdag, manifest, state, store
+from .. import config, daggen, ingest, ingestdag, manifest, state, store
 from ..errors import ApiError, not_found
 
 router = APIRouter(tags=["ingest"])
@@ -40,7 +40,7 @@ def _decode(raw: bytes) -> str:
         except UnicodeDecodeError:
             continue
     raise ApiError("INVALID_ARGUMENT",
-                   "파일 인코딩을 읽지 못했습니다. UTF-8 로 저장해 다시 올려 주세요.")
+                   "파일 인코딩을 확인할 수 없습니다. UTF-8 로 저장한 후 다시 업로드해 주세요.")
 
 
 class PreviewIn(BaseModel):
@@ -75,7 +75,7 @@ def _target_conflict(target: str, job_id: str | None) -> None:
     owner = store.ingest_by_target(target)
     if owner and owner["id"] != job_id:
         raise ApiError("CONFLICT",
-                       f"{ingest.RAW_SCHEMA}.{target} 은(는) 수집 작업 {owner['name']} 이(가) "
+                       f"{config.RAW_SCHEMA}.{target} 은(는) 수집 작업 {owner['name']} 이(가) "
                        f"이미 적재하고 있습니다. "
                        f"한 테이블의 적재는 수집 작업 하나만 맡습니다.",
                        status=409)
@@ -98,8 +98,8 @@ def _users_block(target: str, verb: str) -> None:
     users = list(entry.get("downstream") or [])
     if users:
         raise ApiError("MODEL_IN_USE",
-                       f"{', '.join(users[:5])} 이(가) {ingest.RAW_SCHEMA}.{target} 을(를) "
-                       f"쓰고 있어 {verb} 수 없습니다. 모델에서 먼저 참조를 끊어 주세요.")
+                       f"{', '.join(users[:5])} 이(가) {config.RAW_SCHEMA}.{target} 을(를) "
+                       f"사용 중이므로 {verb} 수 없습니다. 모델에서 참조를 먼저 해제해 주세요.")
 
 
 def _secret_names(cfg: dict[str, Any]) -> set[str]:
@@ -206,7 +206,7 @@ def _change_note(before: dict[str, Any], after: dict[str, Any]) -> str:
     if before.get("name") != after.get("name"):
         parts.append(f"이름 변경 → {after.get('name')}")
     if before.get("target") != after.get("target"):
-        parts.append(f"적재 대상 변경 → {ingest.RAW_SCHEMA}.{after.get('target')}")
+        parts.append(f"적재 대상 변경 → {config.RAW_SCHEMA}.{after.get('target')}")
 
     bn = [c.get("name") for c in (before.get("columns") or [])]
     an = [c.get("name") for c in (after.get("columns") or [])]
@@ -247,7 +247,7 @@ def _change_note(before: dict[str, Any], after: dict[str, Any]) -> str:
 def _view(job: dict[str, Any]) -> dict[str, Any]:
     """화면이 쓰는 모양. 예약 상태·다음 실행·최근 실행은 Airflow 가 원천이다."""
     out = dict(_mask(job))
-    out["phys"] = f"{ingest.RAW_SCHEMA}.{job['target']}"
+    out["phys"] = f"{config.RAW_SCHEMA}.{job['target']}"
     out["dagId"] = ingestdag.dag_id_of(job["id"])
     out["version"] = store.ingest_version_last(job["id"])
     out["dedupe"] = job.get("dedupe") or ""
@@ -319,7 +319,7 @@ async def preview_file(file: UploadFile,
     if len(raw) > MAX_UPLOAD:
         raise ApiError("INVALID_ARGUMENT",
                        f"파일이 너무 큽니다 ({MAX_UPLOAD // 1024 // 1024}MB 까지). "
-                       f"나눠서 올리거나 API 수집을 써 주세요.")
+                       f"나누어 업로드하거나 API 수집을 사용해 주세요.")
     rows = ingest.parse_file(_decode(raw), {"format": format, "delimiter": delimiter})
     return {"columns": ingest.infer_columns(rows), "rows": rows[:20],
             "sampled": len(rows), "filename": file.filename}
@@ -362,13 +362,14 @@ def update_job(job_id: str, body: JobIn) -> dict[str, Any]:
     if not job:
         raise not_found("수집 작업")
 
-    fields = body.model_dump(exclude_none=True)
+    # 보내지 않은 항목은 그대로 둔다. exclude_none 만으로는 기본값(빈 이름·빈 대상)이 실려 와 기존 값을 지운다.
+    fields = body.model_dump(exclude_unset=True, exclude_none=True)
     if "config" in fields:
         fields["config"] = _keep_secrets(fields["config"], job.get("config"))
     target = fields.get("target") or job["target"]
     if target != job["target"]:
         _target_conflict(target, job_id)
-        _users_block(job["target"], "옮길")
+        _users_block(job["target"], "이동할")
 
     merged = {**job, **fields, "id": job_id}
     others = [j for j in store.ingest_jobs() if j["id"] != job_id]
@@ -411,7 +412,7 @@ def delete_job(job_id: str) -> dict[str, Any]:
     except af.AirflowError:
         pass                      # DAG 이 아직 등록 전이면 지울 것도 없다
     state.invalidate()
-    return {"ok": True, "note": f"{ingest.RAW_SCHEMA}.{job['target']} 테이블은 남아 있습니다."}
+    return {"ok": True, "note": f"{config.RAW_SCHEMA}.{job['target']} 테이블은 남아 있습니다."}
 
 
 def _save(job: dict[str, Any], others: list[dict[str, Any]]) -> dict[str, Any]:
@@ -482,7 +483,7 @@ def trigger_run(job_id: str) -> dict[str, Any]:
         raise not_found("수집 작업")
     if job["kind"] != "api":
         raise ApiError("INVALID_ARGUMENT",
-                       "파일 수집은 파일을 올릴 때 적재합니다. 파일 올리기를 써 주세요.")
+                       "파일 커넥터는 업로드 시 적재됩니다. 파일 업로드를 사용해 주세요.")
 
     dag_id = ingestdag.dag_id_of(job_id)
     try:
@@ -531,7 +532,7 @@ def run_log(job_id: str, run_id: str, try_number: int = 1) -> dict[str, Any]:
 def execute(job_id: str) -> dict[str, Any]:
     """실제 적재. 수집 DAG 이 부른다 — 화면이 직접 부르지는 않는다.
 
-    적재 엔진(DuckDB)이 이 프로세스에만 있어서 실행이 여기서 일어난다.
+    적재 코드(ingest.py)가 이 프로세스에만 있어서 실행이 여기서 일어난다.
     Airflow 는 언제 돌릴지와 겹치지 않게 잡아두는 일, 그리고 끝났다는
     Asset 이벤트를 내는 일을 맡는다.
     """
@@ -590,5 +591,5 @@ def set_paused(job_id: str, paused: bool = Body(embed=True)) -> dict[str, Any]:
         dag = af.dag_set_paused(ingestdag.dag_id_of(job_id), paused)
     except af.AirflowError as e:
         raise ApiError("UPSTREAM_UNAVAILABLE",
-                       f"예약 상태를 바꾸지 못했습니다. {e}", status=503) from e
+                       f"예약 상태를 변경하지 못했습니다. {e}", status=503) from e
     return {"paused": bool(dag.get("is_paused"))}

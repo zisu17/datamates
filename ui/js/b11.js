@@ -20,7 +20,7 @@ function fmtRows(n) {
   return n.toLocaleString('ko-KR');
 }
 /* 바이트 → 사람이 읽는 단위. 1024 진법(KiB)이지만 표기는 KB 로 둔다 —
-   MinIO 콘솔·mc 가 같은 방식이라 두 화면의 숫자가 어긋나지 않는다. */
+   Databricks 화면과 같은 방식이라 두 화면의 숫자가 어긋나지 않는다. */
 function fmtBytes(b) {
   if (b == null) return '—';
   const U = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
@@ -71,15 +71,15 @@ function homeEmpty() {
   const box = el(`<section class="card"><div class="card-b" style="padding:44px 36px;
       display:flex;flex-direction:column;gap:26px;align-items:flex-start">
     <div>
-      <div class="page-t" style="font-size:var(--fs-page)">아직 연결된 데이터가 없습니다.</div>
+      <div class="page-t" style="font-size:var(--fs-page)">연결된 데이터가 없습니다.</div>
       <p class="t13 mut" style="margin:6px 0 0;max-width:520px">데이터를 수집하면 카탈로그와
         적재 현황이 이 화면에 나타납니다.</p>
     </div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));
          gap:14px;width:100%">
       ${[['01', '데이터 수집', 'API · 데이터베이스 · 파일에서 원천을 가져옵니다.'],
-         ['02', '데이터 모델링', '가져온 원천을 정제·결합해 모델을 만듭니다.'],
-         ['03', '파이프라인 등록', '만든 모델을 주기적으로 다시 만들도록 겁니다.']]
+         ['02', '데이터 모델링', '가져온 원천을 정제·결합해 모델을 생성합니다.'],
+         ['03', '파이프라인 등록', '생성한 모델을 주기적으로 갱신하도록 설정합니다.']]
         .map(([n, t, d]) => `<div style="border:1px solid var(--line);border-radius:var(--r-s);
           padding:18px;display:flex;flex-direction:column;gap:5px">
           <div class="t11 b6" style="color:var(--pri)">${n}</div>
@@ -93,14 +93,10 @@ function homeEmpty() {
 }
 
 pageHome = function () {
-  const p = el('<div class="page"></div>');
-  /* 이 화면이 무엇인지 제목으로 말하고, 기준 시각을 같은 줄 오른쪽에 둔다 —
-     화면의 숫자가 언제 것인지 말하는 값이라 제목과 함께 읽혀야 한다.
-     제목줄(.page-h)은 b01 이 홈에서 걷어가므로 여기서 직접 그린다. */
-  p.appendChild(el(`<div class="home-h">
-    <h1 class="page-t">데이터셋 현황</h1>
+  const p = el('<div class="page home"></div>');
+  p.appendChild(homeApps());
+  p.appendChild(el(`<div class="home-h"><h1>데이터셋 현황</h1>
     <span class="home-when">${esc(nowLabel())} 기준</span></div>`));
-
 
   /* 카탈로그가 비어 있으면 셀 것이 없다. 숫자 0 을 네 장 늘어놓는 대신
      다음에 할 일을 말한다(디자인의 «빈 상태»). */
@@ -119,6 +115,18 @@ pageHome = function () {
 
   const H = HOME.data;
   const vol = H.vol;
+
+  /* 시맨틱 정의가 읽는 컬럼이 창고에 없으면 맨 위에 알린다(/semantic/drift). 그대로 두면
+     에이전트가 없는 컬럼으로 SQL 을 만든다. 그래프 서버를 연결하지 않았으면 아무것도 그리지 않는다. */
+  const sd = H.semantic;
+  if (sd && sd.missing && sd.missing.length) {
+    const hit = [...new Set(sd.missing.flatMap(m => (m.metrics || []).map(x => x.metric)))];
+    p.appendChild(el(`<div class="note warn" style="margin-bottom:14px">${ic14('alert')}
+      <span><b>지표 정의와 테이블이 불일치합니다.</b> 정의에서 사용하는 컬럼 ${sd.missing.length}개가 웨어하우스에 없습니다 —
+      ${esc(sd.missing.slice(0, 3).map(m => `${m.schema}.${m.table}.${m.column}`).join(', '))}${sd.missing.length > 3 ? ' 외' : ''}.
+      영향 지표 ${hit.length}개${hit.length ? ': ' + esc(hit.slice(0, 4).join(', ')) + (hit.length > 4 ? ' 외' : '') : ''}.
+      직전 정상 버전의 정의를 사용 중입니다.</span></div>`));
+  }
   const s7 = H.span['7d'].sum;
   const CH = (i) => `var(--w-chart-${(i % 12) + 1})`;
 
@@ -130,7 +138,7 @@ pageHome = function () {
   /* 네 장은 **읽는 값이다.** 누르는 자리가 아니다 — onclick 을 주지 않으므로
      kpi() 가 .act(커서·호버)를 붙이지 않고, 화면 이동도 일어나지 않는다.
      이동은 상단 메뉴가 맡는다. */
-  const kpis = el('<div class="kpis home4" style="margin-bottom:14px"></div>');
+  const kpis = el('<div class="kpis" style="margin-bottom:14px"></div>');
   kpis.appendChild(kpi('등록 데이터', String(D.length),
     `원천 ${nSrc} · 모델 ${nModel} · 마트 ${nMart}`));
   /* 적재 행 수는 웨어하우스를 직접 센 값이다(/catalog/volume). 아직 만들어지지
@@ -200,7 +208,7 @@ pageHome = function () {
         <button data-span="24h" class="${spanKey === '24h' ? 'on' : ''}">24시간</button>
         <button data-span="7d" class="${spanKey === '7d' ? 'on' : ''}">7일</button></div></div>
     <div class="card-b f1" style="padding:16px">
-      ${!total ? `<div class="empty" style="padding:34px">${ic('clock')}<span>이 기간에는 실행이 없습니다.</span></div>`
+      ${!total ? `<div class="empty" style="padding:34px">${ic('clock')}<span>해당 기간의 실행 이력이 없습니다.</span></div>`
       : `<div class="row" style="align-items:center;gap:18px">
         <!-- 크기는 카드 폭을 따라간다. px 로 못 박으면 넓은 화면에서는 작아 보이고
              좁은 화면에서는 범례 이름이 «int_gap…» 으로 뭉개진다. 도형 자체는
@@ -272,7 +280,7 @@ pageHome = function () {
                                 + (s.liveBytes == null ? '' : ` · 현재 ${fmtBytes(s.liveBytes)}`) })),
     ...(etcBytes ? [{ color: 'var(--w-text-3)', label: '기타', sub: `${etcTables}개 경로`,
                       bytes: etcBytes,
-                      tip: '관측(Elementary) 이력 · 임시 테이블 · 지워진 테이블의 잔여 파일' }] : []),
+                      tip: '관측(Elementary) 이력 · 실패 행 · 삭제된 모델의 잔여 테이블' }] : []),
   ] : [];
   /* 서버는 실행이 있던 날만 준다(history.daily — 0 으로 채우면 실패로 읽힌다).
      그대로 늘어놓으면 하루치 막대가 카드 폭을 다 차지하고 축 양 끝이 같은 날이
@@ -287,16 +295,15 @@ pageHome = function () {
 
   const cVol = el(`<section class="card" style="display:flex;flex-direction:column">
     <div class="card-h"><span class="card-t">저장소</span>
-      <span class="t11 fnt sp">${st ? `네임스페이스 ${NS.length}개 · 객체 ${st.objects.toLocaleString('ko-KR')}개`
-                                    : '객체 저장소'}</span></div>
+      <span class="t11 fnt sp">${st ? `스키마 ${NS.length}개 · 파일 ${st.objects.toLocaleString('ko-KR')}개`
+                                    : 'Delta 테이블'}</span></div>
     <div class="card-b f1 col g14" style="padding:16px">
       ${!st ? `<div class="empty" style="padding:28px">${ic('alert')}
-          <span class="empty-t">저장소 용량을 읽지 못했습니다.</span>
-          <span>${esc(H.storageError || 'MinIO 응답 없음')}</span></div>`
+          <span class="empty-t">저장소 용량을 불러오지 못했습니다.</span>
+          <span>${esc(H.storageError || '웨어하우스 응답 없음')}</span></div>`
       : `<div class="row" style="align-items:baseline;gap:6px">
         <span class="b6 num" style="font-size:var(--fs-display);letter-spacing:-0.4px">${fmtBytes(stTotal)}</span>
-        <span class="t13 mut">점유</span>
-        <span class="t12 fnt sp">현재 스냅샷 ${fmtBytes(st.liveBytes)}</span></div>
+        <span class="t13 mut">점유</span></div>
       <div style="position:relative">
         <div style="display:flex;height:12px;border-radius:var(--w-r-pill);overflow:hidden;
              background:var(--surface-3)">
@@ -320,7 +327,7 @@ pageHome = function () {
         <div class="row"><span class="t12 mut f1">최근 14일 실행 추이</span>
           <span class="t12" style="color:${failDays ? 'var(--err)' : 'var(--ok)'}">
             ${failDays ? `실패 ${failDays}건` : '실패 없음'}</span></div>
-        ${!H.daily.length ? '<span class="t12 fnt">아직 실행 이력이 없습니다.</span>'
+        ${!H.daily.length ? '<span class="t12 fnt">실행 이력이 없습니다.</span>'
         /* 막대를 감싸는 칸이 따로 있다. 막대는 높이가 제각각이라 낮은 날은
            겨눌 자리가 몇 픽셀뿐인데, 칸을 가리키면 그 날이 잡힌다. */
         : `<div style="display:flex;align-items:flex-end;gap:4px;height:56px">
@@ -401,7 +408,7 @@ pageHome = function () {
   const rb = $('.card-b', rc);
   if (!H.runs.length) {
     rb.appendChild(el(`<div class="empty" style="padding:34px">${ic('clock')}
-      <span>최근 24시간 안에 실행된 기록이 없습니다.</span></div>`));
+      <span>최근 24시간 실행 이력이 없습니다.</span></div>`));
   } else {
     const t = el(`<div class="tbl" style="--cols:minmax(0,1.6fr) 104px 88px 92px 96px"></div>`);
     t.appendChild(el(`<div class="th"><span>실행 대상</span><span>명령</span>
@@ -441,25 +448,27 @@ pageHome = function () {
 
 const HELP = {
   home: { t: '홈', items: [
-    '위쪽 네 장에서 등록된 데이터 수, 실제 적재된 행 수, 최근 7일 실행과 실패 건수를 확인합니다.',
-    '카드를 선택하면 해당 데이터 모델이나 파이프라인 화면으로 이동합니다.',
-    '모델별 빌드 시간에서 어느 모델이 시간을 많이 쓰는지 봅니다. 24시간과 7일을 바꿔 볼 수 있습니다.',
-    '적재 현황은 스키마별로 실제 들어 있는 행 수와 최근 14일 실행 추이를 보여줍니다.',
+    '카드에서 서비스를 선택합니다. 숫자는 서비스별 등록 건수입니다.',
+    '실패가 있으면 카드 오른쪽 위에 «실패 N» 이 표시됩니다.',
+    '어느 화면에서든 왼쪽 위의 격자 버튼으로 다른 서비스로 이동할 수 있습니다.',
+    '데이터셋 현황에서 등록된 데이터 수, 적재된 행 수, 최근 7일 실행과 실패 건수를 확인합니다.',
+    '모델별 빌드 시간에서 모델별 소요 시간을 비교합니다. 기간은 24시간·7일 중 선택합니다.',
+    '적재 현황은 스키마별로 실제 들어 있는 행 수와 최근 14일 실행 추이를 표시합니다.',
     '최근 실행에서 지난 24시간의 실행 기록을 보고, 실행 대상을 선택하면 그 모델을 엽니다.'] },
   catalog: { t: '데이터 카탈로그', items: [
     '기본 또는 사용자 워크 스페이스를 선택합니다.',
     '워크 스페이스에서 필요한 테이블을 검색합니다.',
     '테이블을 선택하면 오른쪽에서 메타데이터를 확인할 수 있습니다.',
     '필요한 테이블은 데이터 모델링에 추가할 수 있습니다.',
-    '사용자 워크 스페이스를 만들어 자주 사용하는 테이블을 모을 수 있습니다.'] },
+    '사용자 워크 스페이스를 생성해 자주 사용하는 테이블을 모을 수 있습니다.'] },
   modeling: { t: '데이터 모델링', items: [
-    '왼쪽 목록의 + 버튼을 누르거나 데이터를 캔버스로 끌어 추가합니다.',
-    '카드를 끌어 위치를 변경합니다.',
-    '카드의 연결점을 다른 카드로 끌어 입력 관계를 만듭니다.',
+    '왼쪽 목록의 + 버튼을 누르거나 데이터를 캔버스로 드래그하여 추가합니다.',
+    '카드를 드래그하여 위치를 변경합니다.',
+    '카드의 연결점을 다른 카드로 드래그하여 입력 관계를 생성합니다.',
     '모델을 선택하면 아래 모델 상세에서 입력 데이터와 변환 작업을 확인·설정할 수 있습니다.',
     'SQL 보기에서 생성된 SQL을 확인하거나 직접 수정할 수 있습니다.',
     '미리보기와 검증을 완료한 후 파이프라인으로 등록합니다.',
-    '사용자가 만든 모델은 삭제할 수 있고, 기존 데이터는 캔버스에서만 제거할 수 있습니다.'] },
+    '사용자가 생성한 모델은 삭제할 수 있고, 기존 데이터는 캔버스에서만 제거할 수 있습니다.'] },
   pipeline: { t: '데이터 파이프라인', items: [
     '데이터 모델링에서 등록한 파이프라인 목록을 확인합니다.',
     '파이프라인을 선택하면 모델별 실행 흐름과 상태를 볼 수 있습니다.',
@@ -476,18 +485,11 @@ const HELP = {
     '관리자는 사용자, 권한, 프로젝트와 데이터 연결을 관리할 수 있습니다.',
     '역할에 따라 표시되는 설정 항목이 달라집니다.'] },
 };
-function openHelp() {
+function openHelp(btn) {
   const h = HELP[S.page] || HELP.home;
-  const body = `<div class="modal-h"><span class="modal-t">${esc(h.t)} 도움말</span>
-      <button class="iconbtn sp" data-close>${ic('x')}</button></div>
-    <div class="modal-b">
-      <ol style="margin:0;padding-left:20px;display:flex;flex-direction:column;gap:10px">
-        ${h.items.map(x => `<li style="font-size:var(--fs-body);line-height:1.65;color:var(--text)">${esc(x)}</li>`).join('')}
-      </ol></div>
-    <div class="modal-f"><button class="btn pri sp" data-close>확인</button></div>`;
-  const { close } = modal(body, { sm: true });
-  const esckey = (e) => { if (e.key === 'Escape') { close(); document.removeEventListener('keydown', esckey); } };
-  document.addEventListener('keydown', esckey);
+  const p = hpop(btn, 'help', `<div class="hpop-h">${esc(h.t)} 도움말<button class="iconbtn" aria-label="닫기">${ic('x')}</button></div>
+    <ol>${h.items.map(x => `<li>${esc(x)}</li>`).join('')}</ol>`);
+  if (p) { fixTerms(p); $('button', p).onclick = hpopClose; }
 }
 
 /* 사이드바 하단 — 도움말 · 접기 */

@@ -1,0 +1,14 @@
+# 값은 전부 환경변수에서 읽는다. 이 파일에 토큰을 적지 않는다.
+# 대상 이름이 local 인 이유: Data Mates 가 파이프라인을 돌릴 때 DBT_TARGET=local 을 준다.
+olist:
+  target: local
+  outputs:
+    local:
+      type: databricks
+      catalog: "{{ env_var('DATABRICKS_CATALOG', 'olist') }}"
+      # 폴더별 설정이 없는 모델이 가는 곳. 스키마 이름은 macros/generate_schema_name.sql 참고.
+      schema: silver
+      host: "{{ env_var('DATABRICKS_HOST') }}"
+      http_path: "{{ env_var('DATABRICKS_HTTP_PATH') }}"
+      token: "{{ env_var('DATABRICKS_TOKEN') }}"
+      threads: 4

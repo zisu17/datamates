@@ -1,0 +1,23 @@
+# Bronze 원천. 이름에 bronze_ 를 붙이고 실제 테이블 이름은 identifier 로 준다 —
+# Silver 모델과 이름이 같으면(orders 등) Data Mates 카탈로그에서 둘이 한 항목으로 겹친다.
+version: 2
+sources:
+  - name: bronze
+    schema: bronze
+    tables:
+      - name: bronze_orders
+        identifier: orders
+      - name: bronze_order_items
+        identifier: order_items
+      - name: bronze_order_payments
+        identifier: order_payments
+      - name: bronze_order_reviews
+        identifier: order_reviews
+      - name: bronze_customers
+        identifier: customers
+      - name: bronze_products
+        identifier: products
+      - name: bronze_sellers
+        identifier: sellers
+      - name: bronze_product_category_name_translation
+        identifier: product_category_name_translation

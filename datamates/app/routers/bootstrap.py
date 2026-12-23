@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter
 
-from .. import daggen, dbtproj, manifest, state, store
+from .. import config, daggen, dbtproj, manifest, state, store
 
 # 실행 환경 = dbt 타깃. profiles.yml 의 outputs 와 이름이 일치해야 한다.
 # (identity 기능을 걷어낼 때 session 라우터에서 옮겨왔다 — 소비처가 여기뿐이다)
@@ -49,7 +49,6 @@ def bootstrap() -> dict[str, Any]:
     entries = manifest.all_entries()
     placed = store.model_folders()
     marts = store.marts()
-    semantic_models = store.semantic_model_ids()
     snap = state.snapshot()
     rs = state.rules()
 
@@ -63,7 +62,6 @@ def bootstrap() -> dict[str, Any]:
             # 카탈로그에서는 DATA MART 영역에 놓인다 — 상태가 곧 위치다.
             "group": "DATA MART" if is_mart else e["group"],
             "baseGroup": e["group"], "isMart": is_mart,
-            "semanticDefined": e["id"] in semantic_models,
             "kind": e["kind"], "dbtType": e["dbt_type"],
             "layer": _layer(e, is_mart), "desc": e["desc"], "mat": e["mat"],
             "tags": e["tags"], "path": e["path"], "folderId": placed.get(e["id"]),
@@ -101,4 +99,10 @@ def bootstrap() -> dict[str, Any]:
         "envs": ENVS,
         "defaultEnv": store.pref_get("defaultEnv", "local"),
         "airflowOk": snap["airflowOk"],
+        # 수집이 적재하는 스키마. 환경마다 다르다(Databricks 는 bronze) — 화면이 raw 로
+        # 박아 두면 실제와 다른 위치를 보여 준다.
+        "rawSchema": config.RAW_SCHEMA,
+        # 데이터셋 = 카탈로그. 화면이 이 값으로 무엇을 보고 있는지 말하고, 다른 것으로 옮긴다.
+        "catalog": config.CATALOG,
+        "tenants": [{"catalog": t.catalog, "name": t.name} for t in config.tenants().values()],
     }

@@ -196,16 +196,14 @@ def backfill_rule_results(days: int = 90) -> dict[str, Any]:
     실행 시각에서 만든다 — 같은 검사가 같은 시각에 두 번 기록되지 않는다.
     Elementary 가 없거나 저장소가 닫혀 있으면 조용히 건너뛴다.
     """
-    from .history import EL, TS, _rows, _since
+    from .history import _rows, _since, el
     try:
-        # 별칭을 at 으로 두면 안 된다 — DuckDB 에서 AT 은 예약어(AT TIME ZONE)라
-        # 바로 다음의 from 에서 파서가 깨진다.
         rows = _rows(f"""
             select test_unique_id uid, status,
                    coalesce(failures, 0) failures,
-                   epoch({TS.format('detected_at')}) ran_at
-            from {EL}.elementary_test_results
-            where {TS.format('detected_at')} >= {_since(days)}
+                   unix_timestamp(detected_at) ran_at
+            from {el()}.elementary_test_results
+            where detected_at >= {_since(days)}
               and test_unique_id is not null""")
     except Exception as e:      # noqa: BLE001 — 이력이 없어도 서비스는 떠야 한다
         return {"filled": 0, "skipped": str(e)[:200]}

@@ -40,7 +40,7 @@ function folderRow(f, count, host, graph) {
     if (!d) return;
     if (f.id && grpOf(d) !== f.grp) { toast(`${f.name} 은(는) ${f.grp} 폴더입니다.`, 'warn'); return; }
     d.folder = f.id || null; render();
-    toast(f.id ? `${d.name} 을(를) ${f.name} 으로 옮겼습니다.` : `${d.name} 을(를) 폴더에서 꺼냈습니다.`);
+    toast(f.id ? `${d.name} 을(를) ${f.name} 으로 이동했습니다.` : `${d.name} 을(를) 폴더에서 제외했습니다.`);
   });
   return row;
 }
@@ -51,7 +51,7 @@ modelList = function (r) {
     <div class="mod-l-head">
       <span class="b6 t13">카탈로그</span>
       <span style="display:flex;align-items:center;gap:2px;margin-left:auto;flex:0 0 auto">
-        <button class="iconbtn" id="mFdr" title="새 폴더 만들기">${ic14('folderp')}</button>
+        <button class="iconbtn" id="mFdr" title="새 폴더 생성">${ic14('folderp')}</button>
         <button class="iconbtn" id="mLTgl" title="${S.leftOpen ? '접기' : '펼치기'}">${ic14(S.leftOpen ? 'chevl' : 'chev')}</button></span></div>
     <div class="mod-l-body f1 col" style="min-height:0">
       <div style="padding:8px 10px"><div class="srch">${ic14('search')}
@@ -78,7 +78,7 @@ modelList = function (r) {
         ml.appendChild(folderRow({ id: '', name: '폴더 없음', grp: g }, loose.length, ml, graph));
         if (fdrOpen('') || q) loose.forEach(d => ml.appendChild(catRow(d, graph)));
       }
-      if (q && !all.length) ml.appendChild(el('<div class="t11 fnt" style="padding:6px 10px">일치하는 항목이 없습니다. 검색어를 줄여 보세요.</div>'));
+      if (q && !all.length) ml.appendChild(el('<div class="t11 fnt" style="padding:6px 10px">검색 결과가 없습니다.</div>'));
       const add = el(`<button class="fdr-add" data-newf="${g}">${ic14('plus')}폴더 추가</button>`);
       add.onclick = () => folderModal(null, g);
       ml.appendChild(add);
@@ -103,7 +103,7 @@ pipeCatalog = function (pp) {
         <input class="inp sm" id="pQ" placeholder="이름으로 검색" style="padding-left:28px"></div></div>
       <div class="f1" style="overflow:auto;padding:0 6px 8px" id="pcList"></div>
       <div style="padding:9px 11px;border-top:1px solid var(--line-2)">
-        <div class="t11 fnt">카드를 끌어다 놓거나 + 를 누르세요. 같은 모델을 여러 번 놓을 수 있습니다.</div></div>
+        <div class="t11 fnt">카드를 드래그하거나 + 를 클릭하세요. 같은 모델을 여러 번 추가할 수 있습니다.</div></div>
     </div></aside>`);
   const host = $('#pcList', left);
   const paint = (q) => {
@@ -157,4 +157,4 @@ const _addRuleFolderGuard = openNewModel;
 openNewModel = function () { _addRuleFolderGuard(); D.forEach(d => { if (d.folder === undefined) d.folder = null; }); };
 
 HELP.modeling.items[1] = '왼쪽 카탈로그 는 SOURCE 와 DATA MODEL 로 나뉘고, 그 안에서 폴더로 정리합니다.';
-HELP.modeling.items.splice(2, 0, '폴더 추가 로 폴더를 만들고, 항목을 끌어다 놓거나 ⋯ 메뉴로 옮깁니다.');
+HELP.modeling.items.splice(2, 0, '폴더 추가 로 폴더를 생성하고, 항목을 드래그하거나 ⋯ 메뉴로 이동합니다.');

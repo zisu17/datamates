@@ -12,7 +12,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .. import airflow_client as af
-from .. import daggen, dbtproj, manifest, state, store, warehouse
+from .. import config, daggen, dbtproj, manifest, state, store, warehouse
 from ..errors import ApiError
 
 router = APIRouter(tags=["catalog"])
@@ -68,10 +68,10 @@ def catalog(q: str | None = Query(None, description="이름·경로·설명 부�
     }
 
 
-# 적재량 캐시. 테이블 하나를 세는 데 DuckDB 로 수십 ms 지만, 카탈로그 전체를 세면
+# 적재량 캐시. 테이블 하나를 세는 데 창고 왕복으로 0.3초 안팎이지만, 카탈로그 전체를 세면
 # 테이블 수만큼 곱해진다. 홈 화면이 그릴 때마다 세면 그만큼 화면이 늦게 뜬다.
 # 적재는 분 단위로 도는 일이라 1분 캐시로도 화면이 뒤처지지 않는다.
-_VOLUME: dict[str, Any] = {"at": 0.0, "data": None}
+_VOLUME = config.Scoped(at=0.0, data=None)
 _VOLUME_TTL = 60.0
 
 # **/catalog/{model_id} 보다 먼저 등록해야 한다.** 뒤에 두면 "volume" 이
@@ -81,9 +81,8 @@ def catalog_volume(refresh: bool = Query(False, description="캐시를 무시하
                    ) -> dict[str, Any]:
     """테이블별 적재 행 수 — 홈의 «적재 현황» 이 쓴다.
 
-    세는 것 말고 다른 방법이 없다. Iceberg 스냅샷 요약에도 행 수가 있지만 dbt 의
-    table materialization 은 매번 새로 쓰기라 스냅샷마다 값이 갈린다. count(*) 는
-    DuckDB 로 직접 세므로 «지금 그 테이블에 있는 수» 라는 뜻이 흔들리지 않는다.
+    세는 것 말고 다른 방법이 없다. count(*) 를 창고에 직접 물으므로
+    «지금 그 테이블에 있는 수» 라는 뜻이 흔들리지 않는다.
 
     아직 한 번도 만들어지지 않은 테이블은 rows 를 **null 로 둔다.** 0 으로 내리면
     «비어 있다» 로 읽혀서 «아직 없다» 와 구분되지 않는다.
@@ -93,14 +92,16 @@ def catalog_volume(refresh: bool = Query(False, description="캐시를 무시하
         return _VOLUME["data"]
 
     marts = store.marts()
+    entries = list(manifest.all_entries().values())
+    counts = warehouse.parallel(warehouse.count, [e["phys"] for e in entries])
     items = []
-    for e in manifest.all_entries().values():
+    for e, rows in zip(entries, counts):
         items.append({
             "id": e["id"], "name": e["name"], "phys": e["phys"],
             "schema": e["phys"].split(".")[0] if "." in e["phys"] else "",
             "group": "DATA MART" if e["id"] in marts else e["group"],
             "kind": e["kind"],
-            "rows": warehouse.count(e["phys"]),
+            "rows": rows,
         })
     items.sort(key=lambda x: (-(x["rows"] or 0), x["name"]))
 
@@ -165,8 +166,7 @@ def catalog_columns(model_id: str) -> dict[str, Any]:
 def _preview_rows(model_id: str, limit: int) -> dict[str, Any]:
     """웨어하우스에서 상위 N행을 읽는다.
 
-    Spark(dbt show)가 아니라 DuckDB 로 Iceberg 카탈로그에 직접 붙는다.
-    같은 조회가 17초 → 0.04초가 된다(warehouse.py 주석의 측정 참고).
+    dbt show 가 아니라 창고에 직접 붙는다(warehouse.py 주석의 측정 참고).
     """
     e = manifest.get(model_id)
     if not e:
@@ -225,7 +225,7 @@ def load_seed(model_id: str) -> dict[str, Any]:
     """원천 CSV(dbt seed)를 지금 적재한다.
 
     파이프라인은 기본적으로 seed 를 돌리지 않는다(레포 안 파일이라 사람이 고칠 때만
-    바뀌는데, 매 실행마다 적재하면 Spark 세션 기동 비용만 늘어난다).
+    바뀌는데, 매 실행마다 적재하면 dbt 기동 비용만 늘어난다).
     CSV 를 고쳤을 때 이걸로 한 번 올린다.
     """
     e = manifest.get(model_id)

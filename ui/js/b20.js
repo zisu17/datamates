@@ -1,7 +1,6 @@
 
 
 
-mpView = function () { return document.createDocumentFragment(); };
 S.mPanelOpen = false;
 
 /* 카드 메뉴 · 더블클릭으로 정의 화면으로 넘어간다 */

@@ -76,7 +76,7 @@ def _mark_blocked(e: dict[str, Any], downstream: list[str], is_mart: bool) -> st
         return "SOURCE 는 DATA MART 로 지정할 수 없습니다. 데이터 모델을 거쳐야 합니다."
     if downstream:
         names = ", ".join(downstream)
-        return (f"{e['name']} 은(는) {names} 의 입력으로 쓰이고 있어 최종 모델이 아닙니다. "
+        return (f"{e['name']} 은(는) {names} 의 입력으로 사용되고 있어 최종 모델이 아닙니다. "
                 "DATA MART 는 항상 최종 모델이어야 합니다.")
     return ""
 
@@ -145,13 +145,6 @@ def unmark_mart(model_id: str) -> dict[str, Any]:
     e = _entry(model_id)
     if model_id not in store.marts():
         return mart_status(model_id)
-
-    if store.semantic_model_get(model_id):
-        raise ApiError(
-            "SEMANTIC_MODEL_IN_USE",
-            "Semantic Model이 정의되어 있어 DATA MART 지정을 해제할 수 없습니다. "
-            "메타 관리에서 시멘틱 정의를 먼저 삭제해 주세요.",
-            {"modelId": model_id}, status=409)
 
     usage = mart_usage(model_id, True)
     if not usage["canUnmark"]:

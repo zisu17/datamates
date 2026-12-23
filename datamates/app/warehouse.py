@@ -1,153 +1,135 @@
 """웨어하우스 직접 조회 — 화면이 기다릴 수 있는 시간 안에 답한다.
 
-웨어하우스가 Iceberg + Spark 였을 때 `dbt show` 는 호출마다 JVM 과 Iceberg jar 를
-새로 띄워 기동에만 15초 이상이 들었다. 미리보기처럼 눌렀을 때 바로 나와야 하는
-조회에는 쓸 수 없어서, DuckDB 로 카탈로그에 직접 붙는 이 모듈이 생겼다.
+웨어하우스는 Databricks SQL 창고다. dbt 를 거치지 않는 이유는 예전과 같다 —
+`dbt show` 는 호출마다 프로세스를 새로 띄워 기동에만 수 초가 든다. 미리보기처럼
+눌렀을 때 바로 나와야 하는 조회는 **서버 프로세스 안에서** 끝내고, 커넥션 수명과
+읽기 전용 규약도 여기서만 관리한다.
 
-DuckLake 로 옮긴 뒤로는 변환(dbt)도 같은 DuckDB 엔진을 쓰지만, 이 모듈은 그대로
-남는다 — 조회는 **서버 프로세스 안에서** 끝나야 하고(별도 프로세스를 띄우면
-그 왕복이 곧 화면 지연이다), 커넥션 수명·읽기 전용 규약도 여기서만 관리한다.
+  측정 (무료판 2X-Small 창고가 깨어 있을 때, 2026-12-17)
+    첫 접속 + 조회   2.7 초      — 스레드마다 한 번만 든다(아래 _conn 참고)
+    SELECT 1        0.28 초
+    미리보기 20행     0.59 초
+  창고가 꺼져 있으면 첫 조회가 창고를 깨우는 시간만큼 더 걸린다.
 
-  측정 (fct_apt_trade 14만 행, 같은 머신)
-    dbt show (Spark)      17.0 초
-    DuckDB + Iceberg      0.014 초
-    DuckDB + DuckLake     아래 preview() 참고
-
-**읽기 전용이다.** 테이블을 만들고 바꾸는 것은 dbt(모델)와 ingest(수집)의 일이다.
-여기로 쓰면 두 곳이 같은 테이블을 소유하게 되어 계보가 어긋난다.
+**읽기 전용이다.** 조회는 읽기 전용 토큰(DATABRICKS_TOKEN_READONLY)으로 붙는다.
+SQL 권한을 «Restricted query» 로 만든 토큰이면 접속 자체가 읽기 전용이라, 이 경로로
+쓰기가 들어와도 Databricks 가 거절한다(DuckDB 시절의 READ_ONLY ATTACH 와 같은 장치).
+테이블을 만들고 바꾸는 것은 dbt(모델)와 ingest(수집)의 일이다 — 수집에는
+open_connection(write=True) 로 쓰기 토큰 연결을 내주지만, 이 모듈은 그 연결로 쓰지 않는다.
 """
 
 from __future__ import annotations
 
+import contextvars
+import os
 import threading
-from typing import Any
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable, Iterable
 
-from .config import dbt_env
+from . import config
+from .config import DATABRICKS_ENV, TIMEZONE
 from .errors import ApiError
 
-_lock = threading.Lock()          # 커넥션 생성 보호
-_con: Any = None
+_local = threading.local()
 
-# 카탈로그 별칭은 기존 Superset 데이터셋과 superset_config.py의 설정에 맞춘다.
-ALIAS = "ice"
-
-
-def _endpoint(url: str) -> tuple[str, bool]:
-    """http://host:port → (host:port, use_ssl). DuckDB 는 스킴을 빼고 받는다."""
-    ssl = url.startswith("https://")
-    return url.split("://", 1)[-1].rstrip("/"), ssl
+# 테이블마다 한 번씩 물어야 하는 조회(건수·크기)를 겹쳐 돌리는 스레드. 살려 두는 이유는
+# 연결이 스레드에 묶여 있어서다(_conn) — 매번 새 스레드면 매번 새로 붙는다.
+_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="warehouse")
 
 
-def _ducklake_uri(env: dict[str, str]) -> str:
-    """DuckLake 카탈로그 접속 URI. dbt 프로필의 attach 경로와 같은 값이어야 한다."""
-    return ("ducklake:postgres:dbname=ducklake "
-            f"host={env.get('POSTGRES_HOST', 'localhost')} "
-            f"port={env.get('POSTGRES_PORT', '5432')} "
-            f"user={env.get('POSTGRES_USER', 'datamates')} "
-            f"password={env.get('POSTGRES_PASSWORD', 'datamates')}")
+def parallel(fn: Callable[[str], Any], items: Iterable[str]) -> list[Any]:
+    """items 마다 fn 을 겹쳐 돌린다. 한 번에 0.3~0.5초인 왕복을 테이블 수만큼 줄 세우지 않는다."""
+    # 스레드는 지금 데이터셋을 물려받지 않으므로 맥락을 함께 넘긴다
+    jobs = [_POOL.submit(contextvars.copy_context().run, fn, x) for x in items]
+    return [j.result() for j in jobs]
 
 
-def connect() -> Any:
-    """프로세스당 루트 커넥션 하나를 재사용한다.
+def settings() -> dict[str, str]:
+    """접속 값. 빠진 것이 있으면 무엇이 빠졌는지 그대로 말한다."""
+    have = {**{k: os.environ.get(k, "") for k in DATABRICKS_ENV}, "DATABRICKS_CATALOG": config.CATALOG}
+    missing = [k for k in DATABRICKS_ENV if not have[k]]
+    if missing:
+        raise ApiError("UPSTREAM_UNAVAILABLE",
+                       f"Databricks 접속 값이 없습니다: {', '.join(missing)}. "
+                       ".env 에 채우고 서버를 다시 띄워 주세요.", status=503)
+    return have
 
-    DuckDB 커넥션은 가볍지만, 매번 만들면 확장 로드와 ATTACH 를 다시 한다.
-    서버가 떠 있는 동안 유지하면 조회는 순수 쿼리 시간만 든다.
 
-    다만 이 객체로 직접 질의하면 안 된다 — cursor() 를 거쳐야 한다. 아래 참고.
+def catalog() -> str:
+    return settings()["DATABRICKS_CATALOG"]
+
+
+def open_connection(write: bool = False, staging_dir: str | None = None) -> Any:
+    """새 연결. write=True 는 쓰기 토큰이다 — 수집만 쓴다.
+
+    staging_dir 는 PUT(볼륨에 파일 올리기)이 읽어도 되는 로컬 폴더다. 커넥터는 이 폴더
+    밖의 파일은 올리지 않는다.
     """
-    global _con
-    with _lock:
-        if _con is not None:
-            return _con
+    s = settings()
+    token = s["DATABRICKS_TOKEN"] if write else (
+        os.environ.get("DATABRICKS_TOKEN_READONLY") or s["DATABRICKS_TOKEN"])
+    try:
+        from databricks import sql
+    except ImportError as e:      # pragma: no cover
+        raise ApiError("UPSTREAM_UNAVAILABLE",
+                       "웨어하우스 드라이버(databricks-sql-connector)가 설치되어 있지 않습니다.",
+                       status=503) from e
+    extra = {"staging_allowed_local_path": staging_dir} if staging_dir else {}
+    return sql.connect(server_hostname=s["DATABRICKS_HOST"],
+                       http_path=s["DATABRICKS_HTTP_PATH"],
+                       access_token=token,
+                       catalog=s["DATABRICKS_CATALOG"],
+                       # 시각을 화면과 같은 시간대로 받는다. TIMESTAMP_NTZ 는 영향이 없다.
+                       session_configuration={"TIMEZONE": TIMEZONE},
+                       **extra)
+
+
+def _conn() -> Any:
+    """스레드마다 연결 하나를 두고 다시 쓴다.
+
+    연결 하나를 여러 스레드가 나눠 쓰면 안 된다(커넥터가 보장하지 않는다). FastAPI 는
+    동기 엔드포인트를 스레드풀에서 돌리고, 홈 화면은 조회 여섯 개를 동시에 부른다.
+    요청마다 새로 붙으면 매번 수 초를 문다 — 스레드에 묶어 두면 첫 요청만 문다.
+    """
+    cons = _local.__dict__.setdefault("cons", {})      # 카탈로그마다 하나
+    if cons.get(config.CATALOG) is None:
+        cons[config.CATALOG] = open_connection()
+    return cons[config.CATALOG]
+
+
+def _drop() -> None:
+    con = _local.__dict__.get("cons", {}).pop(config.CATALOG, None)
+    if con is not None:
         try:
-            import duckdb
-        except ImportError as e:      # pragma: no cover
-            raise ApiError("UPSTREAM_UNAVAILABLE",
-                           "빠른 조회 엔진(duckdb)이 설치되어 있지 않습니다. "
-                           "pip install duckdb 후 다시 시도해 주세요.",
-                           status=503) from e
-
-        env = dbt_env()
-        host, ssl = _endpoint(env.get("MINIO_ENDPOINT", "http://localhost:9000"))
-        con = duckdb.connect()
-
-        con.execute(
-            f"SET GLOBAL TimeZone = '{env.get('DATAMATES_DUCKDB_TIMEZONE', 'Asia/Seoul')}';")
-
-        con.execute("INSTALL ducklake; INSTALL postgres; LOAD ducklake;")
-        con.execute(
-            "CREATE SECRET (TYPE s3, KEY_ID ?, SECRET ?, ENDPOINT ?, "
-            "USE_SSL ?, URL_STYLE 'path', REGION 'us-east-1');",
-            [env.get("MINIO_ROOT_USER", "minioadmin"),
-             env.get("MINIO_ROOT_PASSWORD", "minioadmin"), host, ssl])
-        # READ_ONLY 는 규약을 코드로 못박는 장치다. 이 모듈로 실수로 쓰기가 들어와도
-        # 커넥션 단계에서 막힌다 — 모듈 docstring 의 «읽기 전용» 이 주석에만 있으면
-        # 언젠가 깨진다.
-        con.execute(
-            f"ATTACH '{_ducklake_uri(env)}' AS {ALIAS} (READ_ONLY);")
-        _con = con
-        return _con
+            con.close()
+        except Exception:      # noqa: BLE001 — 이미 끊긴 연결이면 닫을 것도 없다
+            pass
 
 
-def cursor() -> Any:
-    """질의용 커서. **모든 조회는 이걸로 한다.**
+def _is_sql_error(e: Exception) -> bool:
+    """질의가 틀려서 난 오류(구문·없는 테이블)인가. 그때는 다시 붙어도 같은 답이다.
 
-    DuckDB 커넥션은 결과 커서를 하나만 들고 있다. 여러 스레드가 같은 커넥션에
-    execute() 하면 나중 것이 앞의 결과를 밀어내고, 앞 스레드의 fetchall() 이
-    빈 값을 받는다. FastAPI 는 동기 엔드포인트를 스레드풀에서 돌리므로
-    화면 하나가 이력 API 4개를 동시에 부르면 바로 걸린다.
-
-      동시 8회 (같은 커넥션 공유)   성공 1~5 / 8
-      동시 8회 (cursor() 사용)      성공 8 / 8
-
-    cursor() 는 같은 DB 인스턴스에 붙은 별도 커넥션이라 ATTACH 된 카탈로그와
-    SECRET 을 그대로 쓰면서 결과 커서만 따로 갖는다.
+    세션이 만료된 것도 ServerOperationError 로 오므로 메시지로 가른다.
     """
-    return connect().cursor()
+    return type(e).__name__ == "ServerOperationError" and "session" not in str(e).lower()
 
 
-# 커넥션 자체가 끊긴 경우에만 재접속한다. 질의가 틀려서 난 오류(구문·바인딩·
-# 카탈로그)로 커넥션을 닫으면, 같은 커넥션을 쓰던 다른 요청까지 같이 죽는다.
-_FATAL = ("ConnectionException", "IOException", "HTTPException", "FatalException")
-
-
-def _is_fatal(e: Exception) -> bool:
-    return type(e).__name__ in _FATAL
-
-
-def reset() -> None:
-    """카탈로그가 재시작되면 붙어 있던 커넥션이 낡는다. 다음 조회에서 다시 붙는다."""
-    global _con
-    with _lock:
-        if _con is not None:
-            try:
-                _con.close()
-            except Exception:      # noqa: BLE001 — 이미 끊긴 커넥션이면 무시한다
-                pass
-        _con = None
-
-
-def _qualified(phys: str) -> str:
-    """analytics.fct_events → ice.analytics.fct_events"""
-    parts = [p for p in phys.split(".") if p]
-    if len(parts) != 2:
-        raise ApiError("INVALID_ARGUMENT",
-                       f"{phys} 는 스키마.테이블 형식이 아닙니다.")
-    schema, table = parts
-    return f'{ALIAS}."{schema}"."{table}"'
-
-
-def _execute(sql: str, params: list[Any] | None = None) -> Any:
-    """모든 조회의 단일 진입점. 반드시 cursor() 로 실행한다 — 이유는 cursor() 주석 참고."""
-    return cursor().execute(sql, params or [])
-
-
-def _rows(cur: Any) -> dict[str, Any]:
-    cols = [d[0] for d in cur.description]
-    out = []
-    for row in cur.fetchall():
-        out.append([_json_safe(v) for v in row])
-    return {"columns": cols, "rows": out}
+def _fetch(sql: str, params: list[Any] | None = None) -> dict[str, Any]:
+    """모든 조회의 단일 진입점. 연결이 낡았으면 한 번만 다시 붙는다."""
+    for attempt in (1, 2):
+        try:
+            with _conn().cursor() as cur:
+                cur.execute(sql, params)
+                cols = [d[0] for d in cur.description] if cur.description else []
+                rows = cur.fetchall() if cur.description else []
+            return {"columns": cols, "rows": [[_json_safe(v) for v in r] for r in rows]}
+        except ApiError:
+            raise
+        except Exception as e:      # noqa: BLE001
+            if attempt == 2 or _is_sql_error(e):
+                raise
+            _drop()
+    raise AssertionError("unreachable")      # pragma: no cover
 
 
 def _json_safe(v: Any) -> Any:
@@ -163,80 +145,67 @@ def _json_safe(v: Any) -> Any:
     return v
 
 
+def qualified(phys: str) -> str:
+    """silver.orders → `olist`.`silver`.`orders` (카탈로그는 DATABRICKS_CATALOG)."""
+    parts = [p for p in phys.split(".") if p]
+    if len(parts) != 2:
+        raise ApiError("INVALID_ARGUMENT",
+                       f"{phys} 는 스키마.테이블 형식이 아닙니다.")
+    return ".".join(f"`{p}`" for p in (catalog(), *parts))
+
+
 def preview(phys: str, limit: int = 20) -> dict[str, Any]:
     """상위 N행. 컬럼 목록은 결과에서 그대로 가져온다."""
     try:
-        out = _rows(_execute(f"select * from {_qualified(phys)} limit ?", [int(limit)]))
+        out = _fetch(f"select * from {qualified(phys)} limit ?", [int(limit)])
     except ApiError:
         raise
     except Exception as e:      # noqa: BLE001
-        if _is_fatal(e):        # 카탈로그 재시작 등 커넥션 문제일 때만 끊는다
-            reset()
         raise ApiError(
             "UPSTREAM_UNAVAILABLE",
-            f"{phys} 를 읽지 못했습니다. 아직 한 번도 생성되지 않았을 수 있습니다.",
+            f"{phys} 를 불러오지 못했습니다. 생성되지 않은 테이블일 수 있습니다.",
             {"error": str(e)[:400]}, status=503) from e
-    return {**out, "totalRows": len(out["rows"]), "phys": phys, "engine": "duckdb"}
+    return {**out, "totalRows": len(out["rows"]), "phys": phys, "engine": "databricks"}
 
 
 def count(phys: str) -> int | None:
     try:
-        return int(_execute(f"select count(*) from {_qualified(phys)}").fetchone()[0])
+        return int(_fetch(f"select count(*) from {qualified(phys)}")["rows"][0][0])
     except Exception:      # noqa: BLE001 — 건수는 있으면 좋고 없어도 되는 정보다
         return None
 
 
-def data_files(phys: str) -> list[str] | None:
-    """지금 스냅샷이 가리키는 데이터 파일 경로.
+def table_detail(phys: str) -> dict[str, Any] | None:
+    """Delta 테이블의 지금 판(version)이 쓰는 파일 수와 바이트. 못 읽으면 None.
 
-    저장소가 «얼마나 차지하고 있나» 와 «지금 쓰이는 것은 얼마인가» 를 가르는 데 쓴다.
-    덮어쓸 때 이전 파일을 지우지 않고 스냅샷만 새로 가리키므로, 버킷을 세면 지난 판본이
-    전부 섞여 든다. 두 값을 나눠 보여줘야
-    «정리하면 얼마가 빠지는지» 를 말할 수 있다.
-
-    ducklake_list_files 는 현재 스냅샷의 파일만 돌려준다 — Iceberg 의 iceberg_metadata
-    처럼 DELETE 매니페스트나 빠진 항목을 손으로 걸러낼 필요가 없다.
+    sizeInBytes 는 «지금 판» 만 센다. 지난 판의 파일은 VACUUM 전까지 남아 있지만
+    그 크기는 SQL 로 알 수 없다 — 저장소 화면은 지금 판 기준으로만 말한다.
     """
-    schema, _, table = phys.partition(".")
-    if not table:
-        return None
     try:
-        cur = _execute(
-            f"select data_file from ducklake_list_files('{ALIAS}', ?, schema => ?) "
-            "where data_file is not null", [table, schema])
-        return [r[0] for r in cur.fetchall()]
-    except Exception:      # noqa: BLE001 — 못 읽으면 «모른다»(None) 로 남긴다
-        return None
-
-
-def file_sizes(phys: str) -> dict[str, int] | None:
-    """DuckLake 메타데이터에서 현재 데이터 파일별 바이트를 조회한다."""
-    schema, _, table = phys.partition(".")
-    if not table:
-        return None
-    try:
-        cur = _execute(
-            f"select data_file, data_file_size_bytes from ducklake_list_files('{ALIAS}', ?, "
-            "schema => ?) where data_file is not null", [table, schema])
-        return {r[0]: int(r[1] or 0) for r in cur.fetchall()}
+        out = _fetch(f"describe detail {qualified(phys)}")
     except Exception:      # noqa: BLE001
         return None
+    row = dict(zip(out["columns"], out["rows"][0])) if out["rows"] else {}
+    if "sizeInBytes" not in row:
+        return None
+    return {"bytes": int(row["sizeInBytes"] or 0), "files": int(row.get("numFiles") or 0)}
 
 
 def query(sql: str, params: list[Any] | None = None) -> dict[str, Any]:
     """임의 SELECT. 이력 통계 집계에 쓴다.
 
     쓰기를 막는 것은 호출부 책임이 아니라 여기서 한다 — 실수로라도 이 경로로
-    테이블을 바꾸면 dbt 가 관리하는 상태와 어긋난다.
+    테이블을 바꾸면 dbt 가 관리하는 상태와 어긋난다. 토큰이 읽기 전용이면 Databricks 가
+    한 번 더 막는다.
     """
     low = sql.strip().lower()
     if not (low.startswith("select") or low.startswith("with")):
         raise ApiError("INVALID_ARGUMENT",
                        "이 경로는 조회 전용입니다. SELECT 만 실행할 수 있습니다.")
     try:
-        return _rows(_execute(sql, params))
+        return _fetch(sql, params)
+    except ApiError:
+        raise
     except Exception as e:      # noqa: BLE001
-        if _is_fatal(e):
-            reset()
         raise ApiError("UPSTREAM_UNAVAILABLE", "조회에 실패했습니다.",
                        {"error": str(e)[:400]}, status=503) from e

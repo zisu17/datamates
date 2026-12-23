@@ -27,7 +27,7 @@ PostgreSQL 메타스토어에는 dbt가 관리하지 않는 다음 정보를 저
 - 실행 트리거 기록
 
 ```text
-ui/ -> Data Mates API -> dbt 프로젝트 -> dbt build -> DuckLake -> MinIO
+ui/ -> Data Mates API -> dbt 프로젝트 -> dbt build -> Databricks (Delta · Unity Catalog)
                          |                |
                          |                -> Airflow 실행 상태와 로그
                          -> manifest.json -> 카탈로그와 계보
@@ -42,9 +42,9 @@ ui/ -> Data Mates API -> dbt 프로젝트 -> dbt build -> DuckLake -> MinIO
 | `app/analytics/` | Superset 연동과 데이터셋 동기화 |
 | `app/dbtproj.py` | dbt 명령 실행과 manifest 갱신 |
 | `app/daggen.py` | 파이프라인 DAG 생성 |
-| `app/ingest.py` | 원천 데이터 수집과 DuckLake 적재 |
+| `app/ingest.py` | 원천 데이터 수집과 Databricks 적재 (볼륨에 Parquet 올리기 → `read_files`) |
 | `app/store.py` | PostgreSQL 메타스토어 |
-| `app/warehouse.py` | DuckLake 조회 |
+| `app/warehouse.py` | Databricks SQL 창고 조회 (읽기 전용 토큰) |
 | `../ui/` | 정적 웹 UI |
 
 ## 실행 흐름

@@ -1,347 +1,754 @@
-/* ── b58 — 메타 관리: Semantic Model · Metric · Business Glossary ── */
+/* ── b58 — 메타 관리: 지표와 모델 설명 ──
+   역할은 이렇게 나눈다.
+   - 모델(테이블)은 데이터맵에서 만들고 고친다. SQL·컬럼은 여기서 바꾸지 않는다.
+   - 그 모델의 «뜻» — 설명과 지표 — 은 여기서만 적는다. 데이터맵은 보여 주기만 한다.
+   정본은 Git 의 시맨틱 정의(Ossie, semantic-definitions 저장소)다.
+   - 그래프에 게시된 정의를 읽는다(/semantic/graph). 지표 값과 SQL 은 t2s 가 정의대로 만든다 — LLM 을 쓰지 않는다.
+   - 저장하면 이 컴퓨터의 정의 파일에 «초안» 이 된다(/semantic/local). 승인은 Git 에서 한다 —
+     PR 에서 검토한 사람이 status 를 approved 로 바꾸고, 병합하면 CI 가 그래프에 게시한다.
+   - 정의에 없는 모델의 설명만 모델 파일(dbt)에 바로 저장한다(/models). */
 'use strict';
 
 const META = {
-  tab: 'models', summary: null, models: null, metrics: null, glossary: null,
-  selectedModel: null, model: null, selectedMetric: null, selectedGlossary: null,
-  query: '', loading: false,
+  graph: null, local: null, loading: false,
+  view: 'metric',     // metric 지표 · ds 모델 설명 · chg 승인 대기
+  sel: null,          // 지표 ref. 승인 대기는 'local:' + ref, 모델은 'ds:' + 이름
+  tab: 'list',        // 지표 보기 방식 list 목록 · graph 그래프
+  query: '', model: '', status: '',   // 목록·그래프가 함께 쓰는 조건
+  open: {}, more: {}, // 펼친 묶음, 묶음마다 그리는 수
+  prev: null,         // 계산 상세·값 조회 상태
+  edit: null,         // 상세 자리에서 고치는 내용
+  sqls: {},           // 만들어 둔 지표 SQL
 };
 
-function metaInvalidate() {
-  META.summary = META.models = META.metrics = META.glossary = null;
-  META.model = null;
-}
-
-async function metaLoad() {
-  if (META.loading || (META.summary && META.models && META.metrics && META.glossary)) return;
+async function metaLoad(refresh) {
+  if (META.loading) return;
   META.loading = true;
-  try {
-    const [summary, models, metrics, glossary] = await Promise.all([
-      api('/semantic/summary'), api('/semantic/models'), api('/semantic/metrics'),
-      api('/semantic/glossary'),
-    ]);
-    META.summary = summary; META.models = models.items || [];
-    META.metrics = metrics.items || []; META.glossary = glossary.items || [];
-    if (S.metadataModel && META.models.some(m => m.modelId === S.metadataModel)) {
-      META.selectedModel = S.metadataModel; S.metadataModel = null;
-    }
-    if (!META.models.some(m => m.modelId === META.selectedModel))
-      META.selectedModel = (META.models[0] || {}).modelId || null;
-    if (!META.metrics.some(m => m.id === META.selectedMetric))
-      META.selectedMetric = (META.metrics[0] || {}).id || null;
-    if (!META.glossary.some(g => g.id === META.selectedGlossary))
-      META.selectedGlossary = (META.glossary[0] || {}).id || null;
-    if (META.selectedModel) await metaLoadModel(META.selectedModel, false);
-  } catch (e) { fail(e); }
-  finally { META.loading = false; if (S.page === 'metadata') render(); }
+  const q = refresh ? '?refresh=true' : '';
+  const [g, l] = await Promise.all([
+    api('/semantic/graph' + q).catch(e => ({ error: (e && e.message) || String(e) })),
+    api('/semantic/local').catch(e => ({ configured: false, error: (e && e.message) || String(e) })),
+  ]);
+  META.graph = g; META.local = l; META.loading = false;
+  /* 홈 카드는 지표 수를, 데이터맵은 모델 설명과 지표를 쓴다 */
+  if (['metadata', 'home', 'modeling'].includes(S.page)) render();
+}
+const metaClear = () => Object.assign(META, { query: '', model: '', status: '', open: {}, more: {} });
+const metaAll = g => [...g.datasets.flatMap(d => d.metrics), ...(g.modelMetrics || [])];
+
+function metaReload(refresh) {
+  META.graph = META.local = META.prev = META.edit = null; META.sqls = {}; metaLoad(refresh); render();
 }
 
-async function metaLoadModel(id, redraw) {
-  try { META.model = await api(`/semantic/models/${enc(id)}`); }
-  catch (e) { META.model = null; fail(e); }
-  if (redraw !== false && S.page === 'metadata') render();
+/* 화면 이름 — 설명의 첫 마디가 이름이면 그것을 쓴다. 「고유 고객 수. 조회 범위에서 …」 → 고유 고객 수
+   문장으로 시작하거나(「주문 1건이 1행이다」) 길면 영문 이름을 그대로 쓴다. */
+function metaName(x) {
+  const id = x.name || x.ref || '', text = (x.description || '').trim(), m = text.match(/^(.{1,30}?)(?:\.\s+|\.?$)([\s\S]*)$/);
+  return !m || /다$/.test(m[1]) ? { title: id, id: '', body: text, pct: false }
+    : { title: m[1].replace(/\s*\(%\)$/, ''), id, body: m[2], pct: m[1].endsWith('(%)') };
+}
+/* 숫자 — 소수는 둘째 자리까지, 1보다 작으면 유효 숫자 세 자리 */
+const metaNum = (v, pct) => v == null ? '—' : !/^-?[\d.]+(e[+-]?\d+)?$/i.test(String(v)) ? String(v)
+  : new Intl.NumberFormat('ko-KR', Math.abs(v) >= 1 || !+v ? { minimumFractionDigits: Math.min(2, (String(v).split('.')[1] || '').length), maximumFractionDigits: 2 } : { maximumSignificantDigits: 3 }).format(v) + (pct ? '%' : '');
+
+const metaStatus = s => s === 'approved' ? '<span class="bdg ok"><span class="dt"></span>승인</span>'
+  : s === 'deprecated' ? '<span class="bdg">폐기</span>' : '<span class="bdg wait" title="승인 전">초안</span>';
+const META_CHANGE = { new: '신규', changed: '수정', removed: '삭제' };
+const META_TYPE = { Integer: '정수', Decimal: '소수' };
+
+/* 다른 곳으로 옮기기 — 고치던 내용이 있으면 먼저 묻는다 */
+function metaGo(fn) {
+  const run = () => { META.edit = META.prev = null; fn(); render(); };
+  if (!(META.edit && META.edit.dirty)) { run(); return; }
+  confirmBox({ title: '편집 취소', body: '저장하지 않은 변경 사항이 삭제됩니다.', ok: '편집 취소', danger: true }, run);
 }
 
-async function metaRefresh() {
-  metaInvalidate();
-  await metaLoad();
+/* 지표 하나로 — 데이터맵의 지표 이름도 부른다 */
+const metaPick = ref => { metaGo(() => { metaClear(); META.view = 'metric'; META.sel = ref; go('metadata'); }); metaReveal(); };
+/* 목록 ↔ 그래프 — 고른 지표와 조회한 값은 그대로. 그래프의 모델은 «보던 곳» 이라 목록의 조건으로 넘기지 않는다 */
+function metaTab(tab) {
+  const st = META.prev;
+  metaGo(() => { if (META.tab === 'graph' && META.sel) META.model = ''; META.tab = tab; META.prev = st && !st.by ? st : null; });
+  metaReveal();
 }
+const metaReveal = () => { const x = $('.meta-item[aria-current]'); if (x) x.scrollIntoView({ block: 'center' }); };
 
-function metaKpis() {
-  const s = META.summary || {};
-  const box = el('<div class="meta-kpis"></div>');
-  [
-    ['DATA MART', s.dataMartCount, '시멘틱 정의 대상'],
-    ['시멘틱 모델', s.semanticModelCount, '정의 완료'],
-    ['등록 지표', s.metricCount, 'Simple Metric'],
-    ['비즈니스 용어', s.glossaryCount, 'Glossary'],
-    ['미정의 DATA MART', s.undefinedMartCount, '정의 필요'],
-  ].forEach(([label, val, sub]) => box.appendChild(kpi(label, val == null ? '—' : val, sub,
-    label === '미정의 DATA MART' && val ? 'warn' : null)));
-  return box;
+/* ── 모델과 정의 잇기 — 데이터맵도 쓴다 ── */
+const metaIsSql = ds => /\s/.test((ds.source || '').trim());      // 테이블 이름이 아니라 SELECT 로 만든 계산용 테이블
+const metaDs = d => ((META.graph && META.graph.datasets) || []).find(x => x.source === d.id);
+const metaDsDraft = ds => ((META.local && META.local.changes) || []).find(c => c.kind === 'dataset' && c.ref === ds.name);
+/* 모델 설명 → { text, draft }. 정의에 있으면 정의가 우선이고, 없으면 모델 파일의 설명이다. */
+function metaDesc(d) {
+  const ds = d.kind === 'model' && metaDs(d), draft = ds && metaDsDraft(ds);
+  return { text: ((draft || ds || {}).description) || d.desc || '', draft: !!draft };
+}
+/* 모델 설명 화면으로 — 데이터맵의 「설명 고치기」가 부른다 */
+function metaOpenDesc(d) {
+  const ds = metaDs(d);
+  metaGo(() => {
+    metaClear(); META.view = 'ds'; META.sel = 'ds:' + (ds ? ds.name : d.id);
+    META.edit = { description: metaDesc(d).text, dirty: false };
+    go('metadata');
+  });
 }
 
 function pageMetadata() {
-  metaLoad();
-  const p = el('<div class="page meta-page"></div>');
-  p.appendChild(el(`<div class="page-h"><div><h1 class="page-t">메타 관리</h1>
-    <p class="page-d">기술 메타데이터에 비즈니스 의미를 더하고 분석 지표로 연결합니다.</p></div></div>`));
-  p.appendChild(metaKpis());
-  const tabs = tabStrip('sec');
-  [['models', '시멘틱 모델'], ['metrics', '지표'], ['glossary', '비즈니스 용어']].forEach(([id, label]) => {
-    const b = el(`<button class="tab ${META.tab === id ? 'on' : ''}">${label}</button>`);
-    b.onclick = () => { META.tab = id; render(); }; tabs.appendChild(b);
-  });
-  p.appendChild(tabs);
-  if (!META.summary) {
-    p.appendChild(el('<div class="meta-empty">메타 정보를 불러오는 중…</div>'));
-  } else if (META.tab === 'models') p.appendChild(metaModelsView());
-  else if (META.tab === 'metrics') p.appendChild(metaMetricsView());
-  else p.appendChild(metaGlossaryView());
+  if (!META.graph && !META.loading) metaLoad();
+  const l = META.local, V = META.view;
+  const ready = !!(META.graph && !META.graph.error && META.graph.configured);
+  const g = ready ? META.graph : { datasets: [], modelMetrics: [], joins: [] };
+  const local = ready && !!(l && l.configured);
+  const changes = (local && l.changes) || [];
+  const all = metaAll(g), models = metaModels(g);
+  /* 정의에는 이미 올라갔지만 상태가 초안인 지표도 승인을 기다리는 것이다 */
+  const drafts = all.filter(m => m.status === 'draft' && !changes.some(c => c.ref === m.ref));
+  const todo = changes.length + drafts.length;
+  const nav = ([id, icon, label, n]) => ({ label, icon, [id === 'chg' ? 'todo' : 'n']: n ? n.toLocaleString() : null, on: V === id,
+    go: () => metaGo(() => { metaClear(); META.view = id; META.sel = null; }) });
+
+  const p = el('<div class="page flush q-shell"></div>');
+  p.appendChild(svcNav(local ? { label: '새 지표', go: metaNewModal } : null, [
+    ['정의', [nav(['metric', 'chart', '지표', all.length]), nav(['ds', 'cube', '모델 설명', models.length])]],
+    ['변경 관리', [nav(['chg', 'pen', '승인 대기', todo])]]]));
+  const main = el(`<main class="meta-main${V === 'metric' && META.tab === 'graph' ? ' graph' : ''}"></main>`);
+  p.appendChild(main);
+  const empty = (html, retry) => {
+    const e = el(`<div class="meta-empty">${html}</div>`);
+    if (retry) e.appendChild(qBtn('새로고침', 'secondary', () => metaReload(true), { icon: 'rot' }));
+    main.appendChild(e); return p;
+  };
+  if (!META.graph) return empty('불러오는 중…');
+  if (META.graph.error) return empty(`<p>지표 정의를 불러오지 못했습니다. ${esc(META.graph.error)}</p>`, true);
+  if (!ready && V !== 'ds') {
+    return empty('지표 정의 서버 미연결 — .env 의 DATAMATES_GRAPH_URL · DATAMATES_GRAPH_TOKEN 을 설정하세요.');
+  }
+
+  if (V === 'chg' && !todo) return empty('승인 대기 항목이 없습니다.');
+  metaWork(main, g, l, changes, drafts, models);
   return p;
 }
 
-function metaModelsView() {
-  const wrap = el('<div class="meta-work"></div>');
-  const left = el(`<section class="meta-left"><div class="meta-left-h">
-    <span class="b6 t13">DATA MART / Semantic Model</span>
-    <span class="t11 fnt">${(META.models || []).length}개</span></div>
-    <div class="srch meta-search">${ic14('search')}<input class="inp sm" placeholder="모델 검색"></div>
-    <div class="meta-list"></div></section>`);
-  const q = META.query.toLowerCase();
-  const items = (META.models || []).filter(m => !q ||
-    `${m.technicalName} ${m.businessName} ${m.physicalTable}`.toLowerCase().includes(q));
-  const list = $('.meta-list', left);
-  items.forEach(m => {
-    const row = el(`<button class="meta-item ${META.selectedModel === m.modelId ? 'on' : ''}">
-      <span class="c2 f1"><span class="b6 trunc">${esc(m.businessName || m.technicalName)}</span>
-      <span class="sub trunc">${esc(m.technicalName)}</span></span>
-      <span class="bdg ${m.defined ? 'ok' : 'wait'}">${m.defined ? '정의 완료' : '미정의'}</span></button>`);
-    row.onclick = async () => { META.selectedModel = m.modelId; META.model = null; render();
-      await metaLoadModel(m.modelId); };
-    list.appendChild(row);
-  });
-  $('input', left).value = META.query;
-  $('input', left).oninput = e => { META.query = e.target.value; render(); };
-  wrap.appendChild(left);
-  const right = el('<section class="meta-detail"></section>');
-  if (!META.selectedModel) right.appendChild(el('<div class="meta-empty">DATA MART가 없습니다.</div>'));
-  else if (!META.model || META.model.modelId !== META.selectedModel) {
-    right.appendChild(el('<div class="meta-empty">정의를 불러오는 중…</div>'));
-    metaLoadModel(META.selectedModel);
-  } else right.appendChild(metaModelEditor(META.model));
-  wrap.appendChild(right);
-  return wrap;
+/* 설명을 적는 대상 — 데이터맵의 모델 전부와, 정의에만 있는 계산용 테이블 */
+function metaModels(g) {
+  const ms = D.filter(d => d.kind === 'model');
+  const row = (d, ds) => ({ key: 'ds:' + (ds ? ds.name : d.id), name: ds ? ds.name : d.id, d, ds,
+    description: d ? metaDesc(d).text : ((metaDsDraft(ds) || ds).description || ''), draft: !!(ds && metaDsDraft(ds)) });
+  return [...ms.map(d => row(d, metaDs(d))),
+    ...g.datasets.filter(x => !ms.some(d => d.id === x.source)).map(ds => row(null, ds))];
 }
 
-function metaModelEditor(m) {
-  const box = el(`<div class="meta-editor"><div class="meta-detail-h">
-    <div class="c2 f1"><span class="meta-detail-t">${esc(m.businessName || m.technicalName)}</span>
-    <span class="sub">${esc(m.technicalName)} · ${esc(m.physicalTable)}</span></div>
-    ${m.defined ? '<span class="bdg ok">시멘틱 정의됨</span>' : '<span class="bdg wait">미정의</span>'}
-    ${m.defined ? '<button class="btn sm dngr" id="metaModelDelete">정의 삭제</button>' : ''}
-    <button class="btn pri sm" id="metaModelSave">저장</button></div>
-    <div class="meta-form-grid">
-      <label><span>기술 모델명</span><input class="inp mono" value="${esc(m.technicalName)}" disabled></label>
-      <label><span>비즈니스 표시명</span><input class="inp" id="sBusiness" value="${esc(m.businessName || '')}"></label>
-      <label class="wide"><span>설명</span><textarea class="inp" id="sDesc" rows="2">${esc(m.description || '')}</textarea></label>
-      <label><span>물리 테이블명</span><input class="inp mono" value="${esc(m.physicalTable)}" disabled></label>
-      <label><span>기본 시간 차원</span><select class="inp" id="sDefault"><option value="">선택 안 함</option></select></label>
-    </div><div id="metaFields"></div></div>`);
-  const timeDims = (m.dimensions || []).filter(d => d.dimensionType === 'time');
-  timeDims.forEach(d => $('#sDefault', box).appendChild(
-    el(`<option value="${esc(d.column)}" ${m.defaultTimeDimension === d.column ? 'selected' : ''}>${esc(d.businessName)} (${esc(d.column)})</option>`)));
-  const host = $('#metaFields', box);
-  [['entities', 'Entity', 'ID 역할 컬럼'], ['dimensions', 'Dimension', '분석 기준 컬럼'],
-   ['measures', 'Measure', '집계할 값']].forEach(([key, title, desc]) =>
-    host.appendChild(metaFieldSection(m, key, title, desc)));
-  $('#metaModelSave', box).onclick = async () => {
-    try {
-      const body = { businessName: $('#sBusiness', box).value.trim(),
-        description: $('#sDesc', box).value.trim(), defaultTimeDimension: $('#sDefault', box).value || null,
-        entities: m.entities, dimensions: m.dimensions, measures: m.measures };
-      META.model = await api(`/semantic/models/${enc(m.modelId)}`,
-        { method: 'PUT', body: JSON.stringify(body) });
-      toast('Semantic Model을 저장했습니다.'); await metaRefresh();
-    } catch (e) { fail(e); }
+/* 조건 줄 + 목록 + 상세, 또는 조건 줄 + 그래프 + 요약 */
+const META_CAP = 50;      // 목록의 묶음 하나, 그래프의 한 열에 한 번에 그리는 수. 지표가 수만 개여도 이만큼만 그린다.
+function metaWork(main, g, l, changes, drafts, models) {
+  const V = META.view, graph = V === 'metric' && META.tab === 'graph';
+  const show = m => ({ ...m, key: m.ref }), q = META.query.trim().toLowerCase();
+  const hit = x => (!META.status || x.status === META.status)
+    && (!q || `${x.ref || x.name} ${x.description || ''} ${(x.synonyms || []).join(' ')}`.toLowerCase().includes(q));
+  const groups = (V === 'ds' ? [['데이터 모델', models.filter(x => x.d)], ['지표 전용 테이블', models.filter(x => !x.d)]]
+    : V === 'chg' ? [['변경 사항', changes.map(c => ({ ...c, key: 'local:' + c.ref }))], ['초안 지표', drafts.map(show)]]
+    : [...g.datasets.map(d => [d.name, d.metrics.map(show)]), ['공통', (g.modelMetrics || []).map(show)]]
+      .filter(([name]) => !META.model || name === META.model)).map(([name, xs]) => [name, xs.filter(hit)]).filter(([, xs]) => xs.length);
+  const items = groups.flatMap(([, xs]) => xs);
+
+  /* 그래프는 고른 것이 없으면 전체 모델을 보여 주므로 첫 항목을 대신 고르지 않는다 */
+  let x = graph ? metaAll(g).find(m => m.ref === META.sel) : items.find(i => i.key === META.sel);
+  if (!x && !(graph && !META.sel)) { META.sel = graph ? null : (items[0] || {}).key || null; META.prev = META.edit = null; x = graph ? null : items[0]; }
+  if (graph) {
+    const split = el('<div class="meta-split"></div>'), ds = !x && META.model && models.find(m => m.ds && m.ds.name === META.model);
+    split.appendChild(metaGraph(g, x, items));
+    if (!q && (x || ds)) split.appendChild(metaAside(l, x, ds));
+    main.append(metaBar(g, V, (x && !q && x.dataset) || META.model), split);
+    return;
+  }
+  const side = el('<section class="meta-side"></section>');
+  side.appendChild(metaBar(g, V));
+  if (META.graph.configured && !(l && l.configured)) {
+    side.appendChild(el('<p class="meta-how">조회 전용 — .env 의 DATAMATES_SEMANTIC_DIR · DATAMATES_SEMANTIC_DEFINITION 을 설정하면 편집할 수 있습니다.</p>'));
+  }
+  side.appendChild(metaList(groups));
+  const host = el(`<section class="meta-detail cn-scroll" data-k="${esc('meta-detail:' + META.sel)}"><div></div></section>`);
+  const model = x && (x.key.startsWith('ds:') ? x : x.kind === 'dataset' && models.find(m => m.ds && m.ds.name === x.ref));
+  if (!x) host.firstChild.appendChild(el('<div class="meta-empty">항목을 선택하세요.</div>'));
+  else host.firstChild.append(...(model ? metaModel(l, model) : META.edit ? metaEdit(x) : metaDetail(l, x)));
+  main.append(side, host);
+}
+
+/* at — 그래프에서 지금 보는 모델. 지표를 고르면 그 지표의 기준 테이블이다 */
+function metaBar(g, V, at = META.model) {
+  const opt = (v, label, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
+  const again = `<button class="iconbtn sp" title="새로고침" aria-label="새로고침">${ic('rot')}</button>`, graph = META.tab === 'graph';
+  const find = `<div class="srch">${ic('search')}<input class="inp" id="metaQ" aria-label="검색" placeholder="${V === 'ds' ? '모델' : '지표'} 검색"></div>`;
+  const bar = el(`<div class="meta-bar">${V !== 'metric' ? find + again : `<div class="seg" role="tablist" aria-label="보기 방식">
+      ${[['list', '목록'], ['graph', '그래프']].map(([k, t]) => `<button role="tab" data-tab="${k}" class="${META.tab === k ? 'on' : ''}" aria-selected="${META.tab === k}">${t}</button>`).join('')}</div>
+    ${graph ? '' : again}${find}
+    <select class="inp" data-k="model" aria-label="모델">${opt('', '모델 전체', at)}${g.datasets.filter(d => d.metrics.length || d.name === at)
+      .map(d => opt(d.name, d.name, at)).join('')}</select>
+    <select class="inp" data-k="status" aria-label="상태">${opt('', '상태 전체', META.status)}${opt('approved', '승인', META.status)}${opt('draft', '초안', META.status)}</select>
+    ${graph ? again : ''}`}</div>`);
+  $$('[data-tab]', bar).forEach(t => t.onclick = () => metaTab(t.dataset.tab));
+  $$('select', bar).forEach(s => s.onchange = () => { const k = s.dataset.k, v = s.value; s.value = k === 'model' ? at : META[k];
+    metaGo(() => { META[k] = v; META.open = {}; META.more = {}; if (META.tab === 'graph' && k === 'model') META.sel = null; }); });
+  $('.iconbtn', bar).onclick = () => metaGo(() => metaReload(true));
+  const inp = $('#metaQ', bar);
+  inp.value = META.query;
+  inp.oninput = e => { const c = e.target.selectionStart; META.query = e.target.value; META.open = {}; META.more = {};
+    if (META.tab === 'graph') META.model = '';      // 그래프의 모델은 «지금 보는 곳» 이라 검색을 그 안에 가두지 않는다
+    render();
+    const n = $('#metaQ'); n.focus(); n.setSelectionRange(c, c); };
+  return bar;
+}
+
+/* ── 목록 — 묶음마다 접고 편다. 많으면 앞쪽 묶음만 펼치고, 묶음 안에서도 META_CAP 개씩 그린다.
+   숫자는 접혀서 안이 안 보일 때만, 단위를 붙여 이름 옆에 쓴다 ── */
+function metaList(groups) {
+  const list = el('<div class="meta-list cn-scroll" data-k="meta-list" aria-label="목록"></div>');
+  let drawn = 0;
+  groups.forEach(([name, xs]) => {
+    const sel = xs.find(x => x.key === META.sel);
+    const open = META.open[name] ?? (!!sel || drawn < 200);
+    const head = el(`<button class="meta-g" aria-expanded="${open}">${ic14('chev')}<span class="trunc">${esc(name)}</span>${
+      open ? '' : `<em>${{ metric: '지표 ', ds: '모델 ', chg: '' }[META.view]}${xs.length.toLocaleString()}${META.view === 'chg' ? '건' : '개'}</em>`}</button>`);
+    head.onclick = () => { META.open[name] = !open; render(); };
+    list.appendChild(head);
+    if (!open) return;
+    const rows = xs.slice(0, META.more[name] || META_CAP);
+    if (sel && !rows.includes(sel)) rows.unshift(sel);
+    drawn += rows.length;
+    rows.forEach(x => {
+      const ds = x.key.startsWith('ds:'), n = ds || x.kind === 'dataset' ? { title: x.name || x.ref, body: x.description } : metaName(x);
+      const badge = ds ? (x.draft ? '<span class="bdg wait">승인 대기</span>' : '')
+        : x.change ? `<span class="bdg warn">${x.kind === 'dataset' ? '설명 수정' : META_CHANGE[x.change]}</span>` : x.status === 'approved' ? '' : metaStatus(x.status);
+      const row = el(`<button class="meta-item" data-ref="${esc(x.ref || x.name)}" ${META.sel === x.key ? 'aria-current="true"' : ''}>
+        <span><b class="trunc">${esc(n.title)}</b>
+        <span class="trunc ${n.id ? 'mono' : ''}">${esc(n.id ? (x.change ? x.ref : n.id) : n.body || '설명이 없습니다.')}</span></span>${badge}</button>`);
+      row.onclick = () => metaGo(() => { META.sel = x.key; });
+      list.appendChild(row);
+    });
+    if (rows.length < xs.length) {
+      const more = el('<button class="meta-item meta-add">더보기</button>');
+      more.onclick = () => { META.more[name] = (META.more[name] || META_CAP) + META_CAP; render(); };
+      list.appendChild(more);
+    }
+  });
+  if (!groups.length) list.appendChild(el('<div class="meta-empty">조회 결과가 없습니다.</div>'));
+  return list;
+}
+
+/* ── 그래프 — 전체를 다 그리지 않고 «고른 것과 이어진 것» 만 그린다 ──
+   아무것도 안 고름: 모델과 조인 · 모델: 조인 모델 → 모델 → 지표 · 지표: 참조 모델 → 기준 → 지표 → 연관 지표 · 검색: 모델 → 찾은 지표 */
+const metaColsBy = m => {                                   // 지표가 쓰는 컬럼을 모델별로 { 모델: [컬럼] }
+  const out = {};
+  (m.columns || []).forEach(({ column }) => {
+    const at = column.lastIndexOf('.'), d = D.find(x => x.phys === column.slice(0, at)), ds = d && metaDs(d);
+    const k = ds ? ds.name : d ? d.id : column.slice(0, at);
+    (out[k] = out[k] || []).push(column.slice(at + 1));
+  });
+  return out;
+};
+/* 연관 지표 — 같은 컬럼을 쓰는 지표. 겹치는 비율이 큰 순서 */
+function metaNear(m, all) {
+  const mine = new Set((m.columns || []).map(c => c.column));
+  return all.filter(x => x.ref !== m.ref).map(x => {
+    const cs = (x.columns || []).map(c => c.column), both = cs.filter(c => mine.has(c));
+    return { m: x, both, score: both.length / (mine.size + cs.length - both.length || 1) };
+  }).filter(x => x.both.length).sort((a, b) => b.score - a.score || a.m.ref.localeCompare(b.m.ref));
+}
+
+function metaGraph(g, m, items) {
+  const all = metaAll(g).filter(x => !META.status || x.status === META.status), q = META.query.trim(), joins = g.joins || [];
+  const cap = META.more.graph || (m && !q ? 8 : META_CAP), cols = [], edges = [];
+  const many = name => { const n = ((g.datasets.find(d => d.name === name) || {}).metrics || []).length; return n ? `지표 ${n.toLocaleString()}개` : ''; };
+  const dsNode = (name, sub, on) => ({ id: 'ds:' + name, label: name, on, sub: sub ?? many(name), go: () => { META.model = name; META.sel = null; } });
+  const mNode = (x, tip, on) => { const n = metaName(x); return { id: x.ref, label: n.title, sub: n.id || x.dataset, tip, metric: true, on, draft: x.status === 'draft',
+    go: () => { META.sel = x.ref; META.model = x.dataset || ''; } }; };
+  const col = (title, nodes) => {
+    if (!nodes.length) return;
+    const over = nodes.length - cap;
+    cols.push({ title, nodes: over > 0 ? [...nodes.slice(0, cap), { id: '+' + title, label: '더보기', more: true }] : nodes });
   };
-  if ($('#metaModelDelete', box)) $('#metaModelDelete', box).onclick = () => confirmModal({
-    title: 'Semantic Model 정의 삭제',
-    body: '이 정의와 연결된 지표 및 비즈니스 용어 연결이 함께 정리됩니다.',
-    ok: '정의 삭제', danger: true,
-  }).then(async ok => { if (!ok) return; try {
-    const r = await api(`/semantic/models/${enc(m.modelId)}`, { method: 'DELETE' });
-    toast(r.message); await metaRefresh();
-  } catch (e) { fail(e); } });
+  const focus = !q && !m && META.model;
+
+  if (q) {
+    const ms = items.slice(0, cap);
+    col('기준 테이블', [...new Set(ms.map(x => x.dataset))].filter(Boolean).map(n => dsNode(n)));
+    col('지표', items.map(x => mNode(x)));
+    ms.forEach(x => edges.push(['ds:' + x.dataset, x.ref]));
+  } else if (m) {
+    const by = metaColsBy(m), refs = Object.keys(by).filter(n => n !== m.dataset), near = metaNear(m, all);
+    col('참조 모델', refs.map(n => dsNode(n, by[n].join(', '))));
+    if (m.dataset) col('기준 테이블', [dsNode(m.dataset, (by[m.dataset] || []).join(', '))]);
+    col('지표', [mNode(m, '', true)]);
+    col('연관 지표', near.map(x => mNode(x.m, `공통 컬럼 ${x.both.map(c => c.split('.').pop()).join(', ')}`)));
+    refs.forEach(n => edges.push(['ds:' + n, 'ds:' + m.dataset]));
+    edges.push(['ds:' + m.dataset, m.ref]);
+    near.forEach(x => edges.push([m.ref, x.m.ref]));
+  } else if (focus) {
+    const near = [...new Set(joins.filter(j => j.from === focus || j.to === focus).map(j => j.from === focus ? j.to : j.from))];
+    const own = all.filter(x => x.dataset === focus), use = all.filter(x => x.dataset !== focus && metaColsBy(x)[focus]);
+    col('조인 모델', near.map(n => dsNode(n)));
+    col('모델', [dsNode(focus, undefined, true)]);
+    col('지표', [...own.map(x => mNode(x)), ...use.map(x => mNode(x, `기준 테이블 ${x.dataset}`))]);
+    near.forEach(n => edges.push(['ds:' + n, 'ds:' + focus]));
+    [...own, ...use].forEach(x => edges.push(['ds:' + focus, x.ref]));
+  } else {
+    /* 조인 방향대로 왼쪽에서 오른쪽으로. 순환이 있어도 모델 수만큼만 밀고 멈춘다 */
+    const lv = {}, ds = g.datasets;
+    ds.forEach(d => { lv[d.name] = 0; });
+    for (let i = 0, moved = true; moved && i < ds.length; i++) {
+      moved = false;
+      joins.forEach(j => { if (j.to in lv && j.from in lv && lv[j.to] <= lv[j.from]) { lv[j.to] = Math.min(lv[j.from] + 1, ds.length); moved = true; } });
+    }
+    /* 이어지는 모델 바로 앞 열로 당긴다 — 열을 건너뛴 선이 다른 상자 뒤로 숨지 않게 */
+    [...ds].sort((a, b) => lv[b.name] - lv[a.name]).forEach(({ name }) => {
+      const to = joins.filter(j => j.from === name && j.to in lv).map(j => lv[j.to]);
+      if (to.length) lv[name] = Math.max(lv[name], Math.min(...to) - 1);
+    });
+    [...new Set(Object.values(lv))].sort((a, b) => a - b).forEach(k => {
+      const prev = cols.length ? cols[cols.length - 1].nodes.map(n => n.id) : [];
+      const at = n => { const xs = joins.filter(j => j.to === n).map(j => prev.indexOf('ds:' + j.from)).filter(i => i >= 0); return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 1e6; };
+      col('모델', ds.filter(d => lv[d.name] === k).map(d => d.name).sort((a, b) => at(a) - at(b)).map(n => dsNode(n)));
+    });
+    cols.forEach(c => { c.title = ''; });
+    joins.forEach(j => edges.push(['ds:' + j.from, 'ds:' + j.to]));
+  }
+
+  const W = 168, H = 54, GX = 65, GY = 14, top = cols.some(c => c.title) ? 104 : 72, pos = {};
+  const tall = Math.max(1, ...cols.map(c => c.nodes.length)) * (H + GY) - GY;
+  cols.forEach((c, i) => {
+    c.x = 20 + i * (W + GX);
+    c.y = top + Math.min((tall - (c.nodes.length * (H + GY) - GY)) / 2, 240);      // 긴 열 옆에서도 고른 것이 위쪽에 보이게
+    c.nodes.forEach((n, k) => { pos[n.id] = [c.x, c.y + k * (H + GY)]; });
+  });
+  const line = ([a, b]) => { const [x1, y1] = pos[a], [x2, y2] = pos[b], sx = x1 + W, h = H / 2, dx = Math.max(32, (x2 - sx) / 2);
+    return `<path class="lin-e" data-a="${esc(a)}" data-b="${esc(b)}" d="M${sx} ${y1 + h}C${sx + dx} ${y1 + h} ${x2 - dx} ${y2 + h} ${x2} ${y2 + h}"/>`; };
+  const w = 40 + cols.length * (W + GX) - GX, hh = top + tall + 20, at = `${q}|${m ? m.ref : focus || ''}`;
+  if (META.at !== at) { META.at = at; S.metaPos = null; }      // 다른 것을 고르면 처음 자리에서 본다. 배율은 그대로
+  const box = el(`<section class="meta-graph" aria-label="지표 관계 그래프"><nav class="mg-h" aria-label="현재 위치"></nav>
+    <div class="erd-wrap mg-c"><div><div>
+      <svg width="${w}" height="${hh}" aria-hidden="true">${edges.filter(([a, b]) => pos[a] && pos[b]).map(line).join('')}</svg></div></div></div></section>`);
+  const wrap = $('.mg-c', box), stage = $('svg', wrap).parentElement;
+  cols.forEach(c => {
+    if (c.title) stage.appendChild(el(`<span class="mg-t" style="left:${c.x}px;top:${c.y - 28}px">${esc(c.title)}</span>`));
+    c.nodes.forEach(n => {
+      const [x, y] = pos[n.id];
+      const b = el(`<button class="mg-n ${n.metric ? 'm' : ''} ${n.on ? 'on' : ''} ${n.more ? 'more' : ''}" style="left:${x}px;top:${y}px;width:${W}px;height:${H}px"
+        data-n="${esc(n.id)}" title="${esc([n.label, n.sub, n.tip].filter(Boolean).join('\n'))}"><span><b class="trunc ${n.metric || n.more ? '' : 'mono'}">${esc(n.label)}</b>
+        ${n.sub ? `<span class="trunc ${n.metric || /_|^[a-z, ]+$/.test(n.sub) ? 'mono' : ''}">${esc(n.sub)}</span>` : ''}</span>${n.draft ? '<small class="bdg wait">초안</small>' : ''}</button>`);
+      b.onclick = n.more ? () => { META.more.graph = cap + META_CAP; render(); } : () => metaGo(() => { META.query = ''; META.more = {}; n.go(); });
+      /* 올려 둔 것과 이어진 선·상자만 진하게 */
+      b.onmouseenter = b.onfocus = () => {
+        const near = new Set([n.id]);
+        $$('.lin-e', box).forEach(e => { const on = e.dataset.a === n.id || e.dataset.b === n.id; e.classList.toggle('on', on); if (on) near.add(e.dataset.a).add(e.dataset.b); });
+        $$('.mg-n', box).forEach(e => e.classList.toggle('dim', !near.has(e.dataset.n)));
+      };
+      b.onmouseleave = b.onblur = () => { $$('.lin-e.on', box).forEach(e => e.classList.remove('on')); $$('.mg-n.dim', box).forEach(e => e.classList.remove('dim')); };
+      stage.appendChild(b);
+    });
+  });
+  if (cols.length) wireCanvas({ host: box, wrap, w, h: hh, zoom: 'metaZoom', pos: 'metaPos' });
+  else wrap.replaceChildren(el('<div class="meta-empty">조회 결과가 없습니다.</div>'));
+
+  const path = [['전체 모델', () => { META.model = ''; META.sel = null; }]];
+  if (q) path.push([`검색 결과 ${items.length.toLocaleString()}개`]);
+  else {
+    const base = m ? m.dataset : focus;
+    if (base) path.push([base, () => { META.model = base; META.sel = null; }]);
+    if (m) path.push([metaName(m).title]);
+  }
+  path.forEach(([t, fn], i) => {
+    if (i) $('.mg-h', box).appendChild(el(ic14('chev')));
+    const last = i === path.length - 1, s = el(last ? `<b>${esc(t)}</b>` : `<button>${esc(t)}</button>`);
+    if (!last) s.onclick = () => metaGo(() => { META.query = ''; META.more = {}; fn(); });
+    $('.mg-h', box).appendChild(s);
+  });
   return box;
 }
 
-function metaFieldSection(model, key, title, desc) {
-  const sec = el(`<div class="meta-fields"><div class="meta-fields-h"><div class="c2 f1">
-    <span class="b6 t13">${title}</span><span class="t11 fnt">${desc}</span></div>
-    <button class="btn sm">${ic14('plus')}추가</button></div><div class="meta-field-list"></div></div>`);
-  const list = $('.meta-field-list', sec);
-  (model[key] || []).forEach((f, i) => list.appendChild(metaFieldRow(model, key, f, i)));
-  if (!(model[key] || []).length) list.appendChild(el(`<div class="meta-field-empty">정의된 ${title}가 없습니다.</div>`));
-  $('.btn', sec).onclick = () => {
-    const first = (model.columns || [])[0] || {};
-    const f = { column: first.name || null, businessName: '', description: '',
-      dimensionType: 'general', granularities: [], aggregation: key === 'measures' ? 'SUM' : null,
-      displayFormat: 'number' };
-    model[key].push(f); render();
-  };
-  return sec;
+/* 그래프 오른쪽 요약 — 고른 지표나 모델. 편집과 SQL 은 상세에서 한다 */
+function metaAside(l, m, x) {
+  const n = m ? metaName(m) : { title: x.name, id: x.d ? x.d.phys : '', body: x.description };
+  const box = el(`<aside class="meta-aside" aria-label="선택 항목"></aside>`);
+  box.appendChild(metaHead(n.title, n.id));
+  if (n.body) box.appendChild(el(`<p class="meta-text">${esc(n.body)}</p>`));
+  box.appendChild(metaFacts(m ? metaFactsOf(m, metaSyns(l, m)) : [['유형', x.d ? grpOf(x.d) : '지표 전용 테이블']]));
+  const st = META.prev = META.prev || { by: '' };
+  if (m) box.appendChild(metaValue(null, st, by => metaAsk(m, by, true), null, () => n));
+  box.appendChild(qBtn('상세 보기', 'secondary', () => {
+    if (m) metaTab('list');
+    else { metaGo(() => { metaClear(); META.view = 'ds'; META.sel = x.key; }); metaReveal(); }
+  }));
+  return box;
 }
 
-function metaFieldRow(model, key, f, idx) {
-  const isDim = key === 'dimensions', isMeasure = key === 'measures';
-  const colOptions = (isMeasure ? [{name:'', label:'COUNT(*)용 컬럼 없음'}] : []).concat(model.columns || []);
-  const row = el(`<div class="meta-field-row">
-    <select class="inp mono" data-k="column">${colOptions.map(c =>
-      `<option value="${esc(c.name)}" ${String(f.column || '') === c.name ? 'selected' : ''}>${esc(c.name || '—')} ${c.type ? `· ${esc(c.type)}` : ''}</option>`).join('')}</select>
-    <input class="inp" data-k="businessName" value="${esc(f.businessName || '')}" placeholder="비즈니스 표시명">
-    <input class="inp" data-k="description" value="${esc(f.description || '')}" placeholder="설명">
-    ${isDim ? `<select class="inp" data-k="dimensionType"><option value="general">일반</option>
-      <option value="time" ${f.dimensionType === 'time' ? 'selected' : ''}>시간</option></select>` : ''}
-    ${isMeasure ? `<select class="inp" data-k="aggregation">${['SUM','AVG','MIN','MAX','COUNT','COUNT_DISTINCT'].map(a =>
-      `<option ${f.aggregation === a ? 'selected' : ''}>${a}</option>`).join('')}</select>
-      <select class="inp" data-k="displayFormat">${['number','currency','percent','decimal','integer'].map(a =>
-      `<option ${f.displayFormat === a ? 'selected' : ''}>${a}</option>`).join('')}</select>` : ''}
-    <button class="iconbtn meta-field-x" title="삭제">${ic14('trash')}</button>
-    ${isDim && f.dimensionType === 'time' ? `<div class="meta-grans">${['day','week','month','quarter','year'].map(g =>
-      `<label><input type="checkbox" value="${g}" ${(f.granularities || []).includes(g) ? 'checked' : ''}>${g}</label>`).join('')}</div>` : ''}</div>`);
-  $$('[data-k]', row).forEach(input => input.onchange = input.oninput = e => {
-    f[e.target.dataset.k] = e.target.value;
-    if (e.target.dataset.k === 'dimensionType') { if (e.target.value !== 'time') f.granularities = []; render(); }
+const metaHead = (title, id) => el(`<div class="meta-h"><span><h1>${esc(title)}</h1>${id ? `<span class="mono">${esc(id)}</span>` : ''}</span></div>`);
+const metaFacts = rows => el(`<dl class="meta-facts">${rows.map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>`);
+const metaSec = (title, html) => el(`<section class="meta-sec"><h2>${title}</h2>${html}</section>`);
+const metaChips = xs => `<div class="row g6" style="flex-wrap:wrap">${xs.map(([attr, v, label]) =>
+  `<button class="meta-chip" data-${attr}="${esc(v)}">${esc(label)}</button>`).join('')}</div>`;
+const metaState = s => `<span class="meta-st ${s === 'approved' ? 'ok' : ''}"><i></i>${s === 'approved' ? '승인' : s === 'deprecated' ? '폐기' : '초안'}</span>`;
+/* 다른 이름은 정의 파일에만 있다 */
+const metaSyns = (l, m) => ((l && l.configured && l.metrics[m.ref]) || {}).synonyms || m.synonyms || [];
+const metaFactsOf = (m, syns) => [['상태', metaState(m.status)], ...(m.change ? [['변경', META_CHANGE[m.change]]] : []),
+  ...(m.dataset ? [['기준 테이블', esc(m.dataset)]] : []), ...(META_TYPE[m.datatype] ? [['데이터 유형', META_TYPE[m.datatype]]] : []),
+  ...(syns.length ? [['동의어', esc(syns.join(', '))]] : [])];
+const metaAsk = (m, by, run) => api('/semantic/graph/preview', { method: 'POST', body: JSON.stringify({ metric: m.ref, by, local: !!m.change, run }) });
+
+/* ── 모델 설명 ── */
+function metaModel(l, x) {
+  const { d, ds } = x, v = META.edit;
+  const can = R().canModel && (!ds || (l && l.configured));
+  const head = metaHead(x.name, d ? d.phys : '');
+  if (v) {
+    head.appendChild(qBtn('취소', 'secondary', () => metaGo(() => {})));
+    const ok = qBtn('저장', 'primary', () => metaDescSave(x, v, ok));
+    head.appendChild(ok);
+  } else {
+    if (d) head.appendChild(qBtn('데이터맵에서 보기', 'secondary', () => { S.mView = 'def'; S.mTab = 'SQL'; go('modeling', d.id); }, { icon: 'flow' }));
+    if (can) head.appendChild(qBtn('설명 편집', 'secondary', () => { META.edit = { description: x.description, dirty: false }; render(); }, { icon: 'pen' }));
+  }
+  const cols = ds ? ds.fields.map(f => [f.name, f.datatype, f.description]) : d.cols.map(c => [c[0], c[2], c[1] === c[0] ? '' : c[1]]);
+  const b = el('<div class="meta-body"></div>'), add = (...xs) => b.append(...xs);
+  if (v) add(el(`<div class="meta-form"><label class="wide"><span>설명</span><textarea class="inp" id="metaDesc" rows="4"></textarea></label>
+    <p class="wide t12 mut">${ds ? '저장 후 승인을 거쳐 반영됩니다.' : '저장 즉시 반영됩니다.'}</p></div>`));
+  else {
+    add(el(`<p class="meta-text">${esc(x.description || '설명이 없습니다.')}</p>`),
+      metaFacts([['유형', d ? grpOf(d) : '지표 전용 테이블'], ...(x.draft ? [['상태', '승인 대기'], ['적용 중인 설명', esc(ds.description || '없음')]] : [])]));
+  }
+  add(metaSec('지표', !ds ? '<div class="mut">정의 파일 미등록 모델 — 지표를 등록할 수 없습니다.</div>'
+    : ds.metrics.length ? metaChips([...ds.metrics.slice(0, 20).map(m => ['ref', m.ref, metaName(m).title]), ...(ds.metrics.length > 20 ? [['all', ds.name, `외 ${(ds.metrics.length - 20).toLocaleString()}개`]] : [])]) : '<div class="mut">없음</div>'));
+  if (ds && metaIsSql(ds)) add(metaSec('생성 SQL', `<pre class="meta-code">${esc(ds.source)}</pre>`));
+  const cs = metaSec('컬럼', '');
+  add(cs);
+  const t = qTable([{ label: '컬럼명', w: 200 }, { label: '유형', w: 110 }, { label: '설명' }], null, true);
+  cols.forEach(([name, type, desc]) => qBody(t).appendChild(el(`<tr><td class="mono">${esc(name)}</td>
+    <td class="mut">${esc(type || '—')}</td><td>${esc(desc || '—')}</td></tr>`)));
+  cs.appendChild(t);
+  $$('[data-ref]', b).forEach(c => c.onclick = () => metaPick(c.dataset.ref));
+  $$('[data-all]', b).forEach(c => c.onclick = () => metaGo(() => { metaClear(); META.view = 'metric'; META.tab = 'list'; META.model = c.dataset.all; META.sel = null; }));
+  if (v) {
+    const ta = $('#metaDesc', b);
+    ta.value = v.description;
+    ta.oninput = () => { v.description = ta.value; v.dirty = true; };
+  }
+  return [head, b];
+}
+
+async function metaDescSave(x, v, btn) {
+  const description = v.description.trim();
+  if (!description) { toast('설명을 입력해 주세요.', 'err'); return; }
+  btn.disabled = true; $('span', btn).textContent = '저장 중…';
+  try {
+    if (x.ds) META.local = await api('/semantic/local/datasets/' + enc(x.ds.name), { method: 'PUT', body: JSON.stringify({ description }) });
+    else { await api('/models/' + enc(x.d.id), { method: 'PATCH', body: JSON.stringify({ description }) }); x.d.desc = description; }
+    toast(x.ds ? '저장했습니다. (승인 대기)' : '저장했습니다.');
+    META.edit = null; render();
+  } catch (e) { metaFail(e, btn, '저장'); }
+}
+
+function metaFail(e, btn, label) {
+  const probs = (e && e.detail && e.detail.problems) || [];
+  toast(probs.length ? `${e.message} ${probs.join(' / ')}` : ((e && e.message) || String(e)), 'err');
+  btn.disabled = false; $('span', btn).textContent = label;
+}
+
+/* ── 계산 상세 — 실행 SQL 과 지표 정의를 같은 조각끼리 나란히 보여 준다 ── */
+const META_PARTS = { src: '조회 테이블', join: '조인 테이블', cond: '필터 조건', dim: '분할 기준', calc: '계산식' };
+
+/* t2s 가 만든 SQL → [{ k, t }]. t2s 는 늘 같은 모양으로 쓴다: 맨 앞 칸에서 시작하는 줄이 새 절이고,
+   SELECT 안에서는 나누는 기준이 먼저, 계산식이 나중이다. */
+function metaSplit(sql, by) {
+  const last = by && ` AS ${by.split('.')[1]},`, out = [];
+  let k = '';
+  sql.split('\n').forEach(t => {
+    const prev = out[out.length - 1];
+    if (/^SELECT\b/.test(t)) k = '';
+    else if (/^FROM\b/.test(t)) k = 'src';
+    else if (/^(\w+ )*JOIN\b/.test(t)) k = 'join';
+    else if (/^GROUP BY\b/.test(t)) k = 'dim';
+    else if (prev && !prev.k) k = by ? 'dim' : 'calc';
+    if (k && prev && prev.k === k && !/^(\w+ )*JOIN\b/.test(t)) prev.t += '\n' + t;
+    else out.push({ k, t });
+    if (k === 'dim' && last && t.endsWith(last)) k = 'calc';
   });
-  $$('.meta-grans input', row).forEach(ch => ch.onchange = () => {
-    f.granularities = $$('.meta-grans input:checked', row).map(x => x.value);
+  return out;
+}
+
+/* 계산식 안의 FILTER (WHERE …) 만 «조건» 으로 떼어 낸다 → [[조건인가, 글]] */
+function metaCond(t) {
+  const out = [], re = /FILTER\s*\(\s*WHERE/gi;
+  let at = 0, m;
+  while ((m = re.exec(t))) {
+    let i = t.indexOf('(', m.index), n = 0, quote = false;
+    for (; i < t.length; i++) {
+      if (t[i] === "'") quote = !quote;
+      else if (!quote && t[i] === '(') n++;
+      else if (!quote && t[i] === ')' && !--n) break;
+    }
+    out.push([false, t.slice(at, m.index)], [true, t.slice(m.index, i + 1)]);
+    at = re.lastIndex = i + 1;
+  }
+  return [...out, [false, t.slice(at)]].filter(x => x[1]);
+}
+
+/* 같은 지표를 Databricks 메트릭 뷰 문법(YAML 1.1)으로 옮겨 쓴다 → [{ k, t }].
+   읽는 테이블·연결·기준은 t2s SQL 에서, 계산식은 정의에서 가져온다. 보여 주기만 하고 창고에 만들지는 않는다. */
+function metaYaml(m, parts, by) {
+  const phys = n => (byId(n) || {}).phys || n, text = k => parts.filter(p => p.k === k).map(p => p.t);
+  const str = (s, pad) => s.includes('\n') ? '|-\n' + s.trim().split('\n').map(x => pad + x).join('\n')
+    : /^[\s'"&*!|>%@`{[#-]|: | #|:$/.test(s) ? JSON.stringify(s) : s;
+  const base = m.dataset, path = {}, kids = {};
+  text('join').forEach(t => {
+    const [, src, name, on] = t.replace(/\s+/g, ' ').match(/JOIN (\S+) AS (\w+) ON (.*)/) || [];
+    if (!name) return;
+    const parent = (on.match(/\b\w+(?=\.)/g) || []).find(a => a !== name) || base;
+    path[name] = parent === base ? name : `${path[parent]}.${name}`;
+    (kids[parent] = kids[parent] || []).push({ name, src, on: on.split(base + '.').join('source.') });
   });
-  $('.meta-field-x', row).onclick = () => { model[key].splice(idx, 1); render(); };
-  return row;
+  const joins = (of, pad) => !kids[of] ? '' : `${pad}joins:\n` + kids[of].map(j =>
+    `${pad}  - name: ${j.name}\n${pad}    source: ${phys(j.src)}\n${pad}    on: ${j.on}` + (kids[j.name] ? '\n' + joins(j.name, pad + '    ') : '')).join('\n');
+
+  const from = text('src')[0] || '', sub = from.match(/^FROM \(\n([\s\S]*)\n\) AS/);
+  const out = [{ k: '', t: 'version: 1.1' }, { k: 'src', t: 'source: ' + (sub ? str(sub[1].replace(/^ {2}/gm, ''), '  ') : phys((from.match(/^FROM (\S+)/) || [])[1])) }];
+  if (kids[base]) out.push({ k: 'join', t: joins(base, '') });
+  if (by) {
+    const name = by.split('.')[1], sel = (text('dim')[0] || '').trim().replace(new RegExp(` AS ${name},$`), '');
+    out.push({ k: 'dim', t: `fields:\n  - name: ${name}\n    expr: ` + str(sel.replace(/\b(\w+)\.(?=\w)/g, (s, a) => a === base ? '' : path[a] ? path[a] + '.' : s), '      ') });
+  }
+  out.push({ k: 'calc', t: `measures:\n  - name: ${m.name}\n    expr: ${str(m.expression || '', '      ')}` });
+  return out;
 }
 
-function metaMetricsView() {
-  const wrap = el('<div class="meta-tab-body"></div>');
-  const head = el(`<div class="meta-tab-head"><div><span class="b6">등록 지표 ${(META.metrics || []).length}개</span>
-    <p class="page-d">하나의 Measure를 기반으로 계산하는 Simple Metric입니다.</p></div>
-    <button class="btn pri sm">${ic14('plus')}지표 등록</button></div>`);
-  $('.btn', head).onclick = () => metaMetricModal(); wrap.appendChild(head);
-  const grid = el('<div class="meta-two"></div>');
-  const tbl = el('<div class="card tight tbl meta-metric-table"><div class="th"><span>지표</span><span>설명</span><span>기준 모델</span><span>계산</span><span>형식</span></div></div>');
-  (META.metrics || []).forEach(m => {
-    const row = el(`<button class="tr ${META.selectedMetric === m.id ? 'on' : ''}">
-      <span class="c2"><b class="trunc">${esc(m.displayName)}</b><span class="sub">${esc(m.metricKey)}</span></span>
-      <span class="trunc">${esc(m.description || '—')}</span><span class="trunc">${esc(m.semanticModelName)}</span>
-      <span class="mono trunc">${esc(m.calculation)}</span><span>${esc(m.displayFormat)}</span></button>`);
-    row.onclick = () => { META.selectedMetric = m.id; render(); }; tbl.appendChild(row);
+function metaPair(m, by, sql, st) {
+  const left = metaSplit(sql, by), right = metaYaml(m, left, by);
+  const html = parts => parts.map(({ k, t }) => k
+    ? `<span class="mx-b" data-p="${k}">${k === 'calc' ? metaCond(t).map(([c, s]) => c ? `<span class="mx-c" data-p="cond">${esc(s)}</span>` : esc(s)).join('') : esc(t)}</span>`
+    : `<span class="mx-b">${esc(t)}</span>`).join('');
+  const box = el(`<div class="mx"><div class="mx-keys" role="group" aria-label="구성 요소"></div>
+    <div class="mx-two">${[['실행 SQL', left], ['지표 정의', right]].map(([t, parts]) => `<section><div class="mx-h">${t}
+      <button class="iconbtn sp" title="복사" aria-label="${t} 복사">${ic14('copy')}</button></div><pre class="cn-scroll" data-k="mx:${t}">${html(parts)}</pre></section>`).join('')}</div></div>`);
+  const pick = k => {
+    st.pick = k;
+    $$('[data-p]', box).forEach(x => x.classList.toggle('on', x.dataset.p === k));
+    $$('[data-key]', box).forEach(x => x.setAttribute('aria-pressed', String(x.dataset.key === k)));
+  };
+  Object.entries(META_PARTS).forEach(([k, label]) => {
+    if (!$(`[data-p="${k}"]`, box)) return;
+    const b = el(`<button class="mx-key" data-key="${k}">${label}</button>`);
+    b.onclick = () => pick(st.pick === k ? null : k);
+    $('.mx-keys', box).appendChild(b);
   });
-  grid.appendChild(tbl);
-  const m = (META.metrics || []).find(x => x.id === META.selectedMetric);
-  grid.appendChild(m ? metaMetricDetail(m) : el('<div class="card meta-empty">등록된 지표가 없습니다.</div>'));
-  wrap.appendChild(grid); return wrap;
+  $$('[data-p]', box).forEach(x => x.onclick = ev => { ev.stopPropagation(); pick(x.dataset.p); });
+  [left, right].forEach((parts, i) => $$('.mx-h button', box)[i].onclick = () => navigator.clipboard.writeText(parts.map(p => p.t).join('\n'))
+    .then(() => toast('복사했습니다.')).catch(() => toast('복사하지 못했습니다.', 'err')));
+  pick(st.pick && $(`[data-p="${st.pick}"]`, box) ? st.pick : null);
+  return box;
 }
 
-function metaMetricDetail(m) {
-  const d = el(`<div class="card meta-side-detail"><div class="card-h"><span class="card-t f1">${esc(m.displayName)}</span>
-    <button class="btn sm" id="metricEdit">수정</button><button class="iconbtn" id="metricDelete" title="삭제">${ic14('trash')}</button></div>
-    <div class="card-b col g14"><div><span class="meta-label">metric key</span><div class="mono">${esc(m.metricKey)}</div></div>
-    <div><span class="meta-label">설명</span><div>${esc(m.description || '—')}</div></div>
-    <div class="meta-tech"><span>${esc(m.semanticModelName)}</span><span>${ic14('chev')}</span>
-      <span class="mono">${esc(m.column || '*')}</span><span>${ic14('chev')}</span><b class="mono">${esc(m.aggregation)}</b></div>
-    <div><span class="meta-label">표시</span><div>${esc(m.displayFormat)}${m.unit ? ` · ${esc(m.unit)}` : ''}</div></div>
-    <button class="btn pri" id="metricAnalyze">${ic14('chart')}분석에서 사용</button></div></div>`);
-  $('#metricEdit', d).onclick = () => metaMetricModal(m);
-  $('#metricDelete', d).onclick = () => confirmModal({ title:'지표 삭제', body:`${esc(m.displayName)} 지표를 삭제합니다.`, ok:'삭제', danger:true })
-    .then(async ok => { if (!ok) return; try { const r = await api(`/semantic/metrics/${enc(m.id)}`, {method:'DELETE'});
-      toast(r.message); await metaRefresh(); } catch (e) { fail(e); } });
-  $('#metricAnalyze', d).onclick = () => {
-    buildReset(m.semanticModel); BUILD.spec.viz = 'kpi';
-    BUILD.spec.metrics = [{ col: m.column, agg: m.aggregation }];
-    S.anaView = 'build'; go('analytics'); buildLoadColumns(m.semanticModel);
-  };
-  return d;
-}
-
-function metaMetricModal(metric) {
-  const defined = (META.models || []).filter(m => m.defined);
-  if (!defined.length) { toast('먼저 Semantic Model을 정의해 주세요.', 'warn'); return; }
-  const current = metric ? metric.semanticModel : defined[0].modelId;
-  const { m, close } = modal(`<div class="modal-h"><span class="modal-t">${metric ? '지표 수정' : '지표 등록'}</span>
-    <button class="iconbtn sp" data-close>${ic('x')}</button></div><div class="modal-b" id="metricForm">불러오는 중…</div>
-    <div class="modal-f"><button class="btn sp" data-close>취소</button><button class="btn pri" id="metricOk">저장</button></div>`, {sm:false});
-  let detail = null;
-  const values = Object.assign({ metricKey:'', displayName:'', description:'', semanticModel:current,
-    measureId:'', displayFormat:'number', unit:'' }, metric || {});
-  const draw = async mid => {
-    detail = await api(`/semantic/models/${enc(mid)}`); values.semanticModel = mid;
-    if (!(detail.measures || []).some(x => x.id === values.measureId)) values.measureId = (detail.measures[0] || {}).id || '';
-    const f = $('#metricForm', m); f.innerHTML = `<div class="meta-modal-form">
-      <label><span>metric key</span><input class="inp mono" id="fmKey" value="${esc(values.metricKey)}"></label>
-      <label><span>표시명</span><input class="inp" id="fmName" value="${esc(values.displayName)}"></label>
-      <label class="wide"><span>설명</span><textarea class="inp" id="fmDesc" rows="2">${esc(values.description)}</textarea></label>
-      <label><span>Semantic Model</span><select class="inp" id="fmModel">${defined.map(x => `<option value="${esc(x.modelId)}" ${x.modelId === mid ? 'selected' : ''}>${esc(x.businessName || x.technicalName)}</option>`).join('')}</select></label>
-      <label><span>Measure</span><select class="inp" id="fmMeasure">${(detail.measures || []).map(x => `<option value="${esc(x.id)}" ${x.id === values.measureId ? 'selected' : ''}>${esc(x.businessName)} · ${esc(x.aggregation)}(${esc(x.column || '*')})</option>`).join('')}</select></label>
-      <label><span>표시 형식</span><select class="inp" id="fmFormat">${['number','currency','percent','decimal','integer'].map(x => `<option ${x === values.displayFormat ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
-      <label><span>단위</span><input class="inp" id="fmUnit" value="${esc(values.unit)}" placeholder="원, 명, 건 등"></label></div>`;
-    $('#fmModel', f).onchange = e => { pull(); draw(e.target.value).catch(fail); };
-  };
-  const pull = () => { const f = $('#metricForm', m); if (!$('#fmKey', f)) return;
-    values.metricKey=$('#fmKey',f).value; values.displayName=$('#fmName',f).value;
-    values.description=$('#fmDesc',f).value; values.measureId=$('#fmMeasure',f).value;
-    values.displayFormat=$('#fmFormat',f).value; values.unit=$('#fmUnit',f).value; };
-  draw(current).catch(fail);
-  $('#metricOk', m).onclick = async () => { pull(); try {
-    await api(metric ? `/semantic/metrics/${enc(metric.id)}` : '/semantic/metrics',
-      { method: metric ? 'PATCH' : 'POST', body: JSON.stringify(values) });
-    close(); toast('지표를 저장했습니다.'); await metaRefresh();
-  } catch (e) { fail(e); } };
-}
-
-function metaGlossaryView() {
-  const wrap = el('<div class="meta-tab-body"></div>');
-  const head = el(`<div class="meta-tab-head"><div><span class="b6">비즈니스 용어 ${(META.glossary || []).length}개</span>
-    <p class="page-d">기술 모델·컬럼·시멘틱 정의·지표에 공통 언어를 연결합니다.</p></div>
-    <button class="btn pri sm">${ic14('plus')}용어 등록</button></div>`);
-  $('.btn', head).onclick = () => metaGlossaryModal(); wrap.appendChild(head);
-  const grid = el('<div class="meta-two glossary"></div>');
-  const tbl = el('<div class="card tight tbl meta-glossary-table"><div class="th"><span>용어</span><span>정의</span><span>분류/도메인</span><span>연결</span></div></div>');
-  (META.glossary || []).forEach(g => {
-    const row = el(`<button class="tr ${META.selectedGlossary === g.id ? 'on' : ''}"><span class="c2"><b class="trunc">${esc(g.term)}</b>
-      <span class="sub trunc">${esc((g.synonyms || []).join(', '))}</span></span><span class="trunc">${esc(g.definition)}</span>
-      <span>${esc(g.domain || '—')}</span><span>${(g.links || []).length}개</span></button>`);
-    row.onclick = () => { META.selectedGlossary = g.id; render(); }; tbl.appendChild(row);
-  }); grid.appendChild(tbl);
-  const g = (META.glossary || []).find(x => x.id === META.selectedGlossary);
-  grid.appendChild(g ? metaGlossaryDetail(g) : el('<div class="card meta-empty">등록된 용어가 없습니다.</div>'));
-  wrap.appendChild(grid); return wrap;
-}
-
-function metaGlossaryDetail(g) {
-  const d = el(`<div class="card meta-side-detail"><div class="card-h"><span class="card-t f1">${esc(g.term)}</span>
-    <button class="btn sm" id="glEdit">수정</button><button class="iconbtn" id="glDelete">${ic14('trash')}</button></div>
-    <div class="card-b col g14"><div><span class="meta-label">정의</span><div class="meta-definition">${esc(g.definition)}</div></div>
-    <div><span class="meta-label">동의어</span><div>${esc((g.synonyms || []).join(', ') || '—')}</div></div>
-    <div><span class="meta-label">분류/도메인</span><div>${esc(g.domain || '—')}</div></div>
-    <div><span class="meta-label">연결 대상</span><div class="meta-links">${(g.links || []).map(l =>
-      `<span class="tag"><b>${esc(metaLinkType(l.type))}</b> ${esc(l.label)}</span>`).join('') || '<span class="fnt">연결 없음</span>'}</div></div></div></div>`);
-  $('#glEdit', d).onclick = () => metaGlossaryModal(g);
-  $('#glDelete', d).onclick = () => confirmModal({title:'비즈니스 용어 삭제', body:`${esc(g.term)} 용어를 삭제합니다.`, ok:'삭제', danger:true})
-    .then(async ok => { if (!ok) return; try { const r=await api(`/semantic/glossary/${enc(g.id)}`,{method:'DELETE'});
-      toast(r.message); await metaRefresh(); } catch(e){fail(e);} });
-  return d;
-}
-
-const metaLinkType = t => ({model:'모델', column:'컬럼', dimension:'Dimension', measure:'Measure', metric:'Metric'}[t] || t);
-
-function metaGlossaryModal(item) {
-  const {m, close} = modal(`<div class="modal-h"><span class="modal-t">${item ? '비즈니스 용어 수정':'비즈니스 용어 등록'}</span>
-    <button class="iconbtn sp" data-close>${ic('x')}</button></div><div class="modal-b" id="glForm">연결 대상을 불러오는 중…</div>
-    <div class="modal-f"><button class="btn sp" data-close>취소</button><button class="btn pri" id="glOk">저장</button></div>`);
-  let options=[];
-  Promise.all((META.models || []).filter(x=>x.defined).map(x=>api(`/semantic/models/${enc(x.modelId)}`))).then(details => {
-    D.filter(d=>d.kind==='model').forEach(d => {
-      options.push({type:'model', id:d.id, label:`모델 · ${d.name}`});
-      (d.cols||[]).forEach(c=>options.push({type:'column',id:`${d.id}.${c[0]}`,label:`컬럼 · ${d.id}.${c[0]}`}));
+/* 나누는 기준 후보 — 이 지표에서 이어지는 모델의, 숫자가 아닌 컬럼. 시간은 월·연으로 묶는다.
+   이어지지 않는 모델을 고르면 t2s 가 거절하므로 아예 보여 주지 않는다. */
+function metaByOptions(g, by, base) {
+  const near = [base];
+  for (const a of near) (g.joins || []).forEach(j => { if (j.from === a && !near.includes(j.to)) near.push(j.to); });   // forEach 는 도는 중에 늘어난 것을 안 본다
+  const opts = ['<option value="">전체</option>'];
+  near.map(n => g.datasets.find(d => d.name === n)).filter(d => d && !metaIsSql(d)).forEach(d => {
+    const fs = d.fields.filter(f => !/int|decimal|float|double|number/i.test(f.datatype || ''));
+    if (!fs.length) return;
+    opts.push(`<optgroup label="${esc(d.name)}">`);
+    fs.forEach(f => {
+      const vals = /date|time/i.test(f.datatype || '')
+        ? [['month', '월'], ['year', '연']].map(([u, k]) => [`${d.name}.${f.name}__${u}`, `${f.name} (${k})`])
+        : [[`${d.name}.${f.name}`, f.name]];
+      vals.forEach(([v, label]) => opts.push(`<option value="${esc(v)}" ${by === v ? 'selected' : ''}>${esc(label)}</option>`));
     });
-    details.forEach(sm => {
-      (sm.dimensions||[]).forEach(f=>options.push({type:'dimension',id:f.id,label:`Dimension · ${sm.businessName} · ${f.businessName}`}));
-      (sm.measures||[]).forEach(f=>options.push({type:'measure',id:f.id,label:`Measure · ${sm.businessName} · ${f.businessName}`}));
-    });
-    (META.metrics||[]).forEach(x=>options.push({type:'metric',id:x.id,label:`Metric · ${x.displayName}`}));
-    const selected=new Set((item&&item.links||[]).map(l=>`${l.type}:${l.targetId}`));
-    const f=$('#glForm',m); f.innerHTML=`<div class="meta-modal-form">
-      <label><span>용어명</span><input class="inp" id="fgTerm" value="${esc(item&&item.term||'')}"></label>
-      <label><span>분류/도메인</span><input class="inp" id="fgDomain" value="${esc(item&&item.domain||'')}"></label>
-      <label class="wide"><span>정의</span><textarea class="inp" id="fgDef" rows="3">${esc(item&&item.definition||'')}</textarea></label>
-      <label class="wide"><span>동의어 <small>(쉼표로 구분)</small></span><input class="inp" id="fgSyn" value="${esc((item&&item.synonyms||[]).join(', '))}"></label>
-      <label class="wide"><span>연결 대상 <small>(여러 개 선택 가능)</small></span><select class="inp meta-link-select" id="fgLinks" multiple size="10">${options.map(o=>{
-        const v=`${o.type}:${o.id}`; return `<option value="${esc(v)}" ${selected.has(v)?'selected':''}>${esc(o.label)}</option>`;}).join('')}</select></label></div>`;
-  }).catch(fail);
-  $('#glOk',m).onclick=async()=>{ const f=$('#glForm',m); if(!$('#fgTerm',f))return;
-    const links=Array.from($('#fgLinks',f).selectedOptions).map(o=>{const i=o.value.indexOf(':');return{type:o.value.slice(0,i),targetId:o.value.slice(i+1)}});
-    const body={term:$('#fgTerm',f).value,definition:$('#fgDef',f).value,domain:$('#fgDomain',f).value,
-      synonyms:$('#fgSyn',f).value.split(',').map(x=>x.trim()).filter(Boolean),links};
-    try{await api(item?`/semantic/glossary/${enc(item.id)}`:'/semantic/glossary',{method:item?'PATCH':'POST',body:JSON.stringify(body)});
-      close();toast('비즈니스 용어를 저장했습니다.');await metaRefresh();}catch(e){fail(e);}};
+    opts.push('</optgroup>');
+  });
+  return opts.join('');
 }
+
+/* 값 — 게시된 지표와 고치는 중인 지표가 함께 쓴다. base 는 지표가 놓인 데이터셋 이름을 주는 함수(없으면 분할 기준을 뺀다).
+   st { by, res, err, busy } 는 다시 그려도 남는다: 계산하는 사이 화면이 새로 그려지면 새 상자에 결과를 넣는다.
+   onBy 를 주면 기준을 바꿀 때마다 부른다. name 은 지금 이름(metaName)을 주는 함수. */
+function metaValue(base, st, req, onBy, name) {
+  const c = el(`<section class="meta-val" aria-label="값"><div class="meta-val-h"><div aria-live="polite"></div>${base ? `<label>분할 기준
+    <select class="inp">${metaByOptions(META.graph, st.by, base())}</select></label>` : ''}</div></section>`);
+  const b = qBtn('값 조회', 'primary', async () => {
+    Object.assign(st, { busy: true, res: null, err: '' }); st.draw();
+    try { st.res = await req(st.by || null); } catch (e) { st.err = (e && e.message) || String(e); }
+    st.busy = false; st.draw();
+  }, { icon: 'play' });
+  $('.meta-val-h', c).appendChild(b);
+  if (base) $('select', c).onchange = e => { Object.assign(st, { by: e.target.value, res: null, err: '' }); st.draw(); if (onBy) onBy(); };
+  st.draw = () => {
+    const o = st.res, one = o && !o.by, v = one && (o.rows[0] || [])[o.columns.length - 1];
+    $('.meta-val-h>div', c).innerHTML = st.busy ? '<span class="mut">조회 중…</span>' : st.err ? `<span class="meta-err">${esc(st.err)}</span>`
+      : one ? `<strong title="${esc(v == null ? '' : String(v))}">${esc(metaNum(v, name().pct))}</strong>` : o ? '' : '<span class="mut">조회 전</span>';
+    $$('.wc-table,.meta-cut', c).forEach(x => x.remove());
+    if (o && !one) c.append(...metaRows(o, $('select', c).selectedOptions[0].textContent, name()));
+    b.disabled = !!st.busy;
+  };
+  st.draw();
+  return c;
+}
+
+/* 분할 기준별 값 — 날짜는 시간 순, 나머지는 큰 값부터 */
+function metaRows(o, label, { title, pct }) {
+  const time = /__(month|year)$/.exec(o.by), MAX = 60;
+  const key = (k) => k == null ? '—' : time ? String(k).slice(0, time[1] === 'year' ? 4 : 7) : String(k);  // 2025-03-01 00:00:00+00:00 → 2025-03
+  const rows = [...o.rows].sort((a, b) => time ? String(a[0]).localeCompare(String(b[0])) : (b[1] == null ? -Infinity : +b[1]) - (a[1] == null ? -Infinity : +a[1]) || 0).slice(0, MAX);
+  const top = Math.max(0, ...rows.map(x => +x[1] || 0));
+  const t = el(`<div class="wc-table wc-table--compact"><div class="wc-table__scroll"><table><thead><tr><th>${esc(label)}</th><th class="wc-table__num">${esc(title)}</th><th aria-label="크기 비교"></th></tr></thead>
+    <tbody>${rows.map(([k, v]) => `<tr><td>${esc(key(k))}</td><td class="wc-table__num" title="${esc(v == null ? '' : String(v))}">${esc(metaNum(v, pct))}</td>
+      <td><i style="width:${top > 0 ? Math.max(0, 100 * (+v || 0) / top).toFixed(1) : 0}%"></i></td></tr>`).join('')}</tbody></table></div></div>`);
+  return o.truncated || o.rows.length > MAX ? [t, el(`<p class="meta-cut">${o.truncated ? '조회 한도를 넘어 일부만 표시됩니다.' : `${o.rows.length.toLocaleString()}행 중 ${MAX}행 표시`}</p>`)] : [t];
+}
+
+/* ── 지표 상세 ── */
+function metaDetail(l, m) {
+  const local = !!(l && l.configured), isLocal = !!m.change, n = metaName(m), cols = m.columns || [];
+  const file = local ? l.metrics[m.ref] : null;        // 정의 파일의 같은 지표
+  const head = metaHead(n.title, n.id);
+  if (local && m.change !== 'removed') head.appendChild(qBtn('편집', 'secondary', () => {
+    META.edit = metaDraft({ ...m, ...(file || {}) }); render();
+  }, { icon: 'pen' }));
+  if (isLocal && m.change === 'new') head.appendChild(qBtn('삭제', 'secondary', () => confirmBox(
+    { title: '지표 삭제', body: `${m.ref} 지표를 삭제합니다.`, ok: '삭제', danger: true },
+    async () => {
+      try { META.local = await api(`/semantic/local/metrics/${enc(m.dataset)}/${enc(m.name)}`, { method: 'DELETE' });
+        toast('삭제했습니다.'); META.sel = null; render(); } catch (e) { fail(e); }
+    }), { icon: 'trash' }));
+
+  /* 참조 모델 — 기준 테이블과 다를 때만 보여 준다. 누르면 데이터맵에서 열린다 */
+  const reads = [...new Set(cols.map(c => c.column.split('.').slice(0, -1).join('.')))]
+    .map(phys => D.find(d => d.phys === phys)).filter(d => d && d.id !== m.dataset);
+  const b = el(`<div class="meta-body">${n.body || !n.id ? `<p class="meta-text">${esc(n.body || '설명이 없습니다.')}</p>` : ''}</div>`);
+  b.appendChild(metaFacts([...metaFactsOf(m, metaSyns(l, m)),
+    ...(reads.length ? [['참조 모델', reads.map(d => `<button class="meta-link" data-model="${esc(d.id)}">${esc(d.name)}</button>`).join(', ')]] : [])]));
+  $$('[data-model]', b).forEach(c => c.onclick = () => metaGo(() => { S.mView = 'def'; S.mTab = 'SQL'; go('modeling', c.dataset.model); }));
+  if (m.change === 'removed') return [head, b];
+
+  const st = META.prev = META.prev || { by: '' };
+  const pair = metaSec('계산 상세', '<div class="meta-pair"></div>'), box = $('.meta-pair', pair);
+  const explain = async () => {
+    const by = st.by, key = [m.ref, by, isLocal].join('|');
+    if (!META.sqls[key]) { if (box.firstChild) box.classList.add('busy'); else box.innerHTML = '<p class="mx-say">SQL 생성 중…</p>'; }
+    try {
+      const sql = META.sqls[key] = META.sqls[key] || (await metaAsk(m, by || null, false)).sql;
+      if (st.by === by) box.replaceChildren(metaPair(m, by, sql, st));
+    } catch (e) { if (st.by === by) box.innerHTML = `<p class="mx-say meta-err">${esc((e && e.message) || String(e))}</p>`; }
+    if (st.by === by) box.classList.remove('busy');
+  };
+  b.append(metaValue(() => m.dataset, st, by => metaAsk(m, by, true), explain, () => n), pair);
+  explain();
+
+  if (cols.length) {
+    const sec = metaSec('컬럼 계보', `<div class="meta-lines">${cols.map(c => `<div>${(c.upstream || []).length ? `<span class="mut">${esc(c.upstream.join(', '))}</span>${ic14('arrow')}` : ''}<span>${esc(c.column)}</span></div>`).join('')}</div>`);
+    if (cols.length > 3) {
+      const more = el('<button class="meta-link"></button>');
+      const draw = () => { $('.meta-lines', sec).classList.toggle('all', !!st.all); more.textContent = st.all ? '접기' : '전체 보기'; more.setAttribute('aria-expanded', String(!!st.all)); };
+      more.onclick = () => { st.all = !st.all; draw(); };
+      draw(); sec.appendChild(more);
+    }
+    b.appendChild(sec);
+  }
+  return [head, b];
+}
+
+/* ── 지표 쓰기 — 새 지표는 창으로, 있던 지표는 상세 자리에서 ── */
+const metaDraft = metric => ({ dataset: META.local.datasets[0] || '', name: '', description: '', expression: '', datatype: 'Decimal', ...metric,
+  synonyms: ((metric && metric.synonyms) || []).join(', '), dirty: false, prev: { by: '' } });
+const META_FX = [['합계', 'SUM()'], ['평균', 'AVG()'], ['건수', 'COUNT(*)'], ['고유 건수', 'COUNT(DISTINCT )'], ['필터 조건', " FILTER (WHERE )"]];
+
+function metaForm(v, isNew) {
+  const f = el(`<div class="meta-form">
+    ${isNew ? `<label class="wide"><span>기준 테이블</span><select class="inp" data-f="dataset">${META.local.datasets.map(d =>
+      `<option ${d === v.dataset ? 'selected' : ''}>${esc(d)}</option>`).join('')}</select></label>
+    <label><span>지표명 (영문 소문자·숫자·밑줄)</span><input class="inp mono" data-f="name" placeholder="예: repeat_customer_count"></label>` : ''}
+    <label ${isNew ? '' : 'class="wide"'}><span>데이터 유형</span><select class="inp" data-f="datatype">${Object.entries(META_TYPE).map(([t, ko]) =>
+      `<option value="${t}" ${t === v.datatype ? 'selected' : ''}>${ko}</option>`).join('')}</select></label>
+    <label class="wide"><span>설명</span><textarea class="inp" data-f="description" rows="2" placeholder="예: 구매 고객 수. 상품을 산 고객을 한 번씩 센다"></textarea></label>
+    <label class="wide"><span>동의어 (쉼표로 구분)</span><input class="inp" data-f="synonyms" placeholder="예: 매출, 판매액"></label>
+    <div class="wide meta-fx"><label><span>계산식</span><textarea class="inp mono" data-f="expression" rows="3"
+      placeholder="COUNT(DISTINCT customer_unique_id)"></textarea></label>
+      <div class="row g6" data-fx="f"></div><div class="row g6" data-fx="c"></div></div>
+    <p class="wide t12 mut">저장 후 승인을 거쳐 반영됩니다.</p></div>`);
+  const ex = $('[data-f="expression"]', f);
+  /* 누르면 커서 자리에 넣는다. 괄호가 비어 있으면 커서를 그 안에 둔다. */
+  const chip = (host, label, text) => {
+    const b = el(`<button type="button" class="meta-chip ${label === text ? 'mono' : ''}">${esc(label)}</button>`);
+    b.onclick = () => {
+      const at = ex.selectionStart + (/[( ]\)$/.test(text) ? text.length - 1 : text.length);
+      ex.setRangeText(text, ex.selectionStart, ex.selectionEnd, 'end');
+      ex.focus(); ex.setSelectionRange(at, at); ex.oninput();
+    };
+    host.appendChild(b);
+  };
+  const cols = () => {
+    const host = $('[data-fx="c"]', f), ds = META.graph.datasets.find(d => d.name === v.dataset);
+    host.replaceChildren(el('<span class="t12 mut">컬럼</span>'));
+    ((ds && ds.fields) || []).forEach(c => chip(host, c.name, c.name));
+  };
+  $('[data-fx="f"]', f).appendChild(el('<span class="t12 mut">함수</span>'));
+  META_FX.forEach(([label, text]) => chip($('[data-fx="f"]', f), label, text));
+  const card = () => metaValue(() => v.dataset, v.prev, by => {
+    // 이름이 비면 주소가 «…/metrics/ds//preview» 가 되어 앱이 모르는 경로(분석 엔진으로 넘어감)가 된다.
+    if (!v.name.trim()) throw new Error('지표명을 입력해 주세요.');
+    return api(metaUrl(v) + '/preview', { method: 'POST', body: JSON.stringify({ ...metaBody(v), by }) });
+  }, null, () => metaName(v));
+  const host = el('<div class="wide"></div>');
+  f.append(el('<span class="wide meta-label">값 미리보기</span>'), host);
+  $$('[data-f]', f).forEach(x => {
+    if (x.tagName !== 'SELECT') x.value = v[x.dataset.f] || '';
+    x.oninput = () => {
+      v[x.dataset.f] = x.value; v.dirty = true;
+      if (x.dataset.f === 'dataset') { v.prev = { by: '' }; cols(); host.replaceChildren(card()); }
+    };
+  });
+  cols(); host.appendChild(card());
+  return f;
+}
+const metaUrl = v => `/semantic/local/metrics/${enc(v.dataset)}/${enc(v.name.trim())}`;
+const metaBody = v => ({ description: v.description, expression: v.expression, datatype: v.datatype,
+  synonyms: v.synonyms.split(',').map(s => s.trim()).filter(Boolean) });
+
+/* 저장 — 끝나면 「승인 대기」에서 방금 쓴 지표를 보여 준다 */
+async function metaSave(v, btn, done) {
+  if (!v.name.trim()) { toast('지표명을 입력해 주세요.', 'err'); return; }
+  btn.disabled = true; $('span', btn).textContent = '검증 중…';
+  try {
+    META.local = await api(metaUrl(v), { method: 'PUT', body: JSON.stringify(metaBody(v)) });
+    toast('저장했습니다. (승인 대기)');
+    const key = 'local:' + v.dataset + '.' + v.name.trim();
+    const changed = (META.local.changes || []).some(c => 'local:' + c.ref === key);   // 고친 것이 없으면 변경 목록에 없다
+    metaClear(); META.edit = META.prev = null; META.sqls = {};
+    META.view = changed ? 'chg' : 'metric'; META.sel = changed ? key : key.slice(6);
+    if (done) done();
+    render();
+  } catch (e) { metaFail(e, btn, '저장'); }
+}
+
+function metaEdit(m) {
+  const v = META.edit, n = metaName(m), head = metaHead(n.title, n.id);
+  head.appendChild(qBtn('취소', 'secondary', () => metaGo(() => {})));
+  const ok = qBtn('저장', 'primary', () => metaSave(v, ok));
+  head.appendChild(ok);
+  const b = el('<div class="meta-body"></div>');
+  b.appendChild(metaForm(v, false));
+  return [head, b];
+}
+
+function metaNewModal() {
+  const v = metaDraft(null);
+  const { m, close } = modal(`<div class="modal-h"><span class="modal-t">새 지표</span>
+    <button class="iconbtn sp" data-close aria-label="닫기">${ic('x')}</button></div><div class="modal-b"></div>
+    <div class="modal-f"><button class="btn sp" data-close>취소</button></div>`);
+  $('.modal-b', m).appendChild(metaForm(v, true));
+  const ok = qBtn('저장', 'primary', () => metaSave(v, ok, close));
+  $('.modal-f', m).appendChild(ok);
+}
+
+HELP.metadata = { t: '메타 관리', items: [
+  '지표 — 지표 정의와 실행 SQL 을 조회하고 편집합니다. 구성 요소를 선택하면 양쪽의 해당 구간이 표시됩니다.',
+  '분할 기준을 선택하고 값 조회를 실행하면 실제 데이터로 집계합니다.',
+  '모델 설명 — 데이터 모델의 설명을 편집합니다. 모델 생성과 SQL 수정은 데이터 맵에서 합니다.',
+  '승인 대기 — 저장한 변경 사항은 semantic-definitions 저장소의 PR 승인 후 반영됩니다. 원복도 저장소에서 처리합니다.',
+  '정의 파일 미등록 모델은 설명이 즉시 반영되며, 지표는 등록할 수 없습니다.'] };

@@ -34,7 +34,7 @@ from ..errors import ApiError
 # 지원 시각화. 늘리지 않는다 — 흐름을 이해시키는 것이 목적이고,
 # 옵션이 늘면 그 흐름이 보이지 않는다.
 VIZ = {
-    "table": {"label": "표",     "superset": "table",
+    "table": {"label": "테이블", "superset": "table",
               "dims": (0, 8), "metrics": (0, 8)},
     "bar":   {"label": "막대",   "superset": "echarts_timeseries_bar",
               "dims": (1, 2), "metrics": (1, 4)},
@@ -79,7 +79,7 @@ def dataset_id(model_id: str) -> int:
     if not row:
         raise ApiError(
             "INVALID_ARGUMENT",
-            "이 데이터 모델은 아직 분석에서 쓸 수 없습니다. "
+            "분석 엔진에 동기화되지 않은 데이터 모델입니다. "
             "데이터 분석 화면의 「데이터 모델 동기화」를 먼저 실행해 주세요.",
             {"modelId": model_id})
     return int(row["datasetId"])
@@ -125,10 +125,11 @@ def _metric(model_id: str, m: dict[str, Any]) -> dict[str, Any]:
     if not col:
         raise ApiError("INVALID_ARGUMENT", "측정값의 컬럼을 골라 주세요.")
     if agg in SQL_AGG:
-        # Superset 이 SIMPLE 로 받아 주지 않는 집계다. 식으로 내보내면 엔진(DuckDB)이
-        # 그대로 실행한다 — 컬럼 이름은 따옴표로 감싸 예약어와 부딪히지 않게 한다.
+        # Superset 이 SIMPLE 로 받아 주지 않는 집계다. 식으로 내보내면 창고(Databricks)가
+        # 그대로 실행한다 — 컬럼 이름은 백틱으로 감싸 예약어와 부딪히지 않게 한다.
+        # 큰따옴표는 안 된다: Databricks 에서 "x" 는 컬럼이 아니라 글자 'x' 다.
         return {"expressionType": "SQL",
-                "sqlExpression": SQL_AGG[agg].format(col=f'"{col}"'),
+                "sqlExpression": SQL_AGG[agg].format(col=f"`{col}`"),
                 "label": _metric_label(label_of(model_id, col), agg),
                 "hasCustomLabel": True}
     return {"expressionType": "SIMPLE",
@@ -194,7 +195,7 @@ def validate(spec: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     lo, hi = rule["dims"]
     if not (lo <= len(dims) <= hi):
         what = {"bar": "막대", "line": "선", "pie": "원", "kpi": "숫자",
-                "table": "표"}[viz]
+                "table": "테이블"}[viz]
         raise ApiError("INVALID_ARGUMENT",
                        f"{what} 차트의 차원은 {lo}~{hi}개여야 합니다. "
                        f"현재 {len(dims)}개입니다.")

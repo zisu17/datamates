@@ -21,21 +21,21 @@ function folderModal(fid, grp) {
       <div class="fr"><span class="fr-l">위치</span>
         <select class="inp" id="fdGrp" ${f ? 'disabled' : ''}>
           ${['SOURCE', 'DATA MODEL'].map(g => `<option ${(f ? f.grp : grp) === g ? 'selected' : ''}>${g}</option>`).join('')}</select>
-        <span class="fr-h">폴더는 SOURCE 와 DATA MODEL 안에서만 만듭니다.</span></div>
+        <span class="fr-h">폴더는 SOURCE 와 DATA MODEL 안에서만 생성합니다.</span></div>
     </div></div>
     <div class="modal-f">${f ? '<button class="btn sm dngr" id="fdDel">폴더 삭제</button>' : ''}
       <button class="btn sp" data-close>취소</button>
-      <button class="btn pri" id="fdOk">${f ? '저장' : '폴더 만들기'}</button></div>`;
+      <button class="btn pri" id="fdOk">${f ? '저장' : '폴더 생성'}</button></div>`;
   const { m, close } = modal(h, { sm: true });
   const inp = $('#fdName', m);
   setTimeout(() => inp.focus(), 0);
   const ok = () => {
     const nm = inp.value.trim();
     if (!nm) { toast('폴더 이름을 입력해 주세요.', 'warn'); return; }
-    if (f) { f.name = nm; toast('폴더 이름을 바꿨습니다.'); }
+    if (f) { f.name = nm; toast('폴더 이름을 변경했습니다.'); }
     else { FSEQ++; const id = 'fd' + Date.now() + FSEQ;
       FOLDERS.push({ id, name: nm, grp: $('#fdGrp', m).value });
-      S.fdrOpen[id] = true; toast(`${nm} 폴더를 만들었습니다.`); }
+      S.fdrOpen[id] = true; toast(`${nm} 폴더를 생성했습니다.`); }
     close(); render();
   };
   $('#fdOk', m).onclick = ok;
@@ -44,7 +44,7 @@ function folderModal(fid, grp) {
   if (del) del.onclick = () => { close();
     const n = D.filter(d => d.folder === f.id).length;
     confirmBox({ title: '폴더 삭제', ok: '삭제', danger: true,
-      body: `${f.name} 폴더를 삭제하시겠습니까?\n\n${n ? `안에 있는 ${n}개는 폴더 없음 으로 옮겨집니다.\n` : ''}데이터는 삭제되지 않습니다.` },
+      body: `${f.name} 폴더를 삭제하시겠습니까?\n\n${n ? `안에 있는 ${n}개는 폴더 없음 으로 이동합니다.\n` : ''}데이터는 삭제되지 않습니다.` },
       () => { D.forEach(d => { if (d.folder === f.id) d.folder = null; });
         const i = FOLDERS.indexOf(f); if (i >= 0) FOLDERS.splice(i, 1);
         render(); toast('폴더를 삭제했습니다.'); }); };
@@ -64,5 +64,5 @@ function moveModal(id) {
       <button class="btn pri" id="mvOk">이동</button></div>`;
   const { m, close } = modal(h, { sm: true });
   $('#mvOk', m).onclick = () => { d.folder = $('#mvF', m).value || null; close(); render();
-    toast(d.folder ? `${(FOLDERS.find(f => f.id === d.folder) || {}).name} 으로 옮겼습니다.` : '폴더에서 꺼냈습니다.'); };
+    toast(d.folder ? `${(FOLDERS.find(f => f.id === d.folder) || {}).name} 으로 이동했습니다.` : '폴더에서 제외했습니다.'); };
 }

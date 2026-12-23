@@ -1,0 +1,4 @@
+# DataMates 가 쓰는 dbt-core 버전에 맞춘다. dbt-databricks 는 여기에 맞는 버전이 풀린다(1.13.x).
+dbt-core==1.12.0
+dbt-databricks
+pyarrow

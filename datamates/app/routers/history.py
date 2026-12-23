@@ -5,11 +5,13 @@ task_mode 가 per_model 이면 파이프라인 한 번에 모델 수만큼 invoc
 파이프라인 단위 이력은 /pipelines/{id}/runs 쪽이고, 여기는 무엇이 얼마나 걸렸나를
 모델·테스트 단위로 본다.
 
-조회는 DuckDB 로 Iceberg 카탈로그에 직접 붙는다(warehouse.py). Spark 를 거치면
-집계 하나에 15초가 들어 화면에서 쓸 수 없다.
+조회는 SQL 창고에 직접 붙는다(warehouse.py). dbt 를 거치면 집계 하나에 수 초가
+더 들어 화면에서 쓸 수 없다.
 
-주의 — Elementary 의 시각 컬럼은 VARCHAR 로 적재된다. 비교·정렬 전에 캐스팅해야
-문자열 비교가 되어 조용히 틀린 결과가 나온다.
+주의 — Elementary 의 시각 컬럼은 대부분 STRING 이고, 시간대 표시 없는 UTC 다
+('2026-12-17 06:06:25', 일부는 '2026-12-17T06:06:11.526558Z'). 그대로 CAST 하면
+세션 시간대(Asia/Seoul)로 읽혀 9시간 어긋나므로 TS 가 UTC 로 못박아 읽는다.
+elementary_test_results.detected_at 만 TIMESTAMP 라 캐스팅 없이 쓴다.
 """
 
 from __future__ import annotations
@@ -19,20 +21,29 @@ from typing import Any
 from fastapi import APIRouter, Query
 
 from .. import manifest, warehouse
-from ..errors import not_found
+from ..errors import ApiError, not_found
 
 router = APIRouter(prefix="/history", tags=["history"])
 
-EL = "ice.analytics_elementary"
+def el() -> str:
+    """Elementary 테이블이 사는 `카탈로그`.`스키마`. dbt 가 정한 위치를 manifest 에서 읽는다."""
+    phys = manifest.relation("model.elementary.dbt_invocations")
+    if not phys:
+        raise ApiError("UPSTREAM_UNAVAILABLE",
+                       "dbt 프로젝트에 Elementary 패키지가 없어 실행 이력을 조회할 수 없습니다. "
+                       "packages.yml 에 elementary 를 추가하고 dbt deps 를 실행해 주세요.", status=503)
+    return warehouse.qualified(phys).rsplit(".", 1)[0]
 
-TS = "(CAST({} AS TIMESTAMPTZ))"
+
+# 문자열 시각을 UTC 로 읽는다. 'T'·'Z' 를 걷어 모양을 하나로 만든 뒤 'Z' 를 붙인다.
+TS = "(CAST(REPLACE(REPLACE({}, 'T', ' '), 'Z', '') || 'Z' AS TIMESTAMP))"
 # execution_time 은 FLOAT 라 그대로 반올림하면 17.9 가 17.90999984741211 로 나온다.
 SEC = "CAST({} AS DOUBLE)"
 
 
 def _since(days: int) -> str:
-    """DuckDB 는 INTERVAL 에 파라미터를 직접 못 받는다. 정수만 받아 문자열로 만든다."""
-    return f"(now() - INTERVAL '{int(days)} day')"
+    """기간의 시작. INTERVAL 에는 바인딩 값을 못 넣어서 정수만 받아 문자열로 만든다."""
+    return f"(current_timestamp() - INTERVAL {int(days)} DAYS)"
 
 
 def _rows(sql: str, params: list[Any] | None = None) -> list[dict[str, Any]]:
@@ -55,7 +66,7 @@ def summary(days: int = Query(30, ge=1, le=365)) -> dict[str, Any]:
                min({TS.format('run_started_at')}) firstRun,
                max({TS.format('run_started_at')}) lastRun,
                count(distinct command) commands
-        from {EL}.dbt_invocations
+        from {el()}.dbt_invocations
         where {TS.format('run_started_at')} >= {since}""")
 
     node = _one(f"""
@@ -69,7 +80,7 @@ def summary(days: int = Query(30, ge=1, le=365)) -> dict[str, Any]:
           count(*) filter (where resource_type in ('test','unit_test') and status = 'warn') testWarn,
           count(*) filter (where resource_type in ('test','unit_test')
                              and status in ('fail','error')) testFail
-        from {EL}.dbt_run_results
+        from {el()}.dbt_run_results
         where {TS.format('generated_at')} >= {since}""")
 
     nr, nf = node.get("nodeRuns") or 0, node.get("nodeFails") or 0
@@ -108,13 +119,13 @@ def runs(days: int = Query(30, ge=1, le=365),
                i.dbt_user dbtUser, i.orchestrator,
                {TS.format('i.run_started_at')} startedAt,
                {TS.format('i.run_completed_at')} completedAt,
-               round(date_diff('millisecond', {TS.format('i.run_started_at')},
+               round(timestampdiff(MILLISECOND, {TS.format('i.run_started_at')},
                                {TS.format('i.run_completed_at')}) / 1000.0, 1) wallSeconds,
                count(r.unique_id) nodes,
                count(*) filter (where r.status not in ('success','pass')) fails,
                round(sum(CAST(r.execution_time AS DOUBLE)), 2) execSeconds
-        from {EL}.dbt_invocations i
-        left join {EL}.dbt_run_results r on r.invocation_id = i.invocation_id
+        from {el()}.dbt_invocations i
+        left join {el()}.dbt_run_results r on r.invocation_id = i.invocation_id
         {cond}
         group by all
         order by startedAt desc
@@ -131,18 +142,18 @@ def run_detail(invocation_id: str) -> dict[str, Any]:
                selected, vars, dbt_user dbtUser,
                {TS.format('run_started_at')} startedAt,
                {TS.format('run_completed_at')} completedAt
-        from {EL}.dbt_invocations where invocation_id = ?""", [invocation_id])
+        from {el()}.dbt_invocations where invocation_id = ?""", [invocation_id])
     if not head:
         raise not_found(invocation_id)
     nodes = _rows(f"""
         select name, unique_id uniqueId, resource_type resourceType, status,
                round(CAST(execution_time AS DOUBLE), 3) executionTime,
-               round(date_diff('millisecond', {TS.format('compile_started_at')},
+               round(timestampdiff(MILLISECOND, {TS.format('compile_started_at')},
                      {TS.format('compile_completed_at')}) / 1000.0, 3) compileSeconds,
-               round(date_diff('millisecond', {TS.format('execute_started_at')},
+               round(timestampdiff(MILLISECOND, {TS.format('execute_started_at')},
                      {TS.format('execute_completed_at')}) / 1000.0, 3) executeSeconds,
                rows_affected rowsAffected, materialization, failures, message, thread_id threadId
-        from {EL}.dbt_run_results
+        from {el()}.dbt_run_results
         where invocation_id = ?
         order by execution_time desc nulls last""", [invocation_id])
     return {**head, "nodes": nodes, "nodeCount": len(nodes)}
@@ -159,13 +170,13 @@ def models(days: int = Query(30, ge=1, le=365),
                count(*) runs,
                count(*) filter (where status not in ('success','pass')) fails,
                round(avg(CAST(execution_time AS DOUBLE)), 2) avgSeconds,
-               round(quantile_cont(CAST(execution_time AS DOUBLE), 0.5), 2) p50Seconds,
-               round(quantile_cont(CAST(execution_time AS DOUBLE), 0.95), 2) p95Seconds,
+               round(percentile_cont(0.5) within group (order by CAST(execution_time AS DOUBLE)), 2) p50Seconds,
+               round(percentile_cont(0.95) within group (order by CAST(execution_time AS DOUBLE)), 2) p95Seconds,
                round(max(CAST(execution_time AS DOUBLE)), 2) maxSeconds,
                round(sum(CAST(execution_time AS DOUBLE)), 1) totalSeconds,
                max({TS.format('generated_at')}) lastRunAt,
                max(materialization) materialization
-        from {EL}.dbt_run_results
+        from {el()}.dbt_run_results
         where {TS.format('generated_at')} >= {_since(days)}
           and resource_type in ('model','seed','snapshot')
         group by all
@@ -190,13 +201,13 @@ def model_history(model_id: str,
     items = _rows(f"""
         select {TS.format('generated_at')} ranAt, status,
                round(CAST(execution_time AS DOUBLE), 3) executionTime,
-               round(date_diff('millisecond', {TS.format('compile_started_at')},
+               round(timestampdiff(MILLISECOND, {TS.format('compile_started_at')},
                      {TS.format('compile_completed_at')}) / 1000.0, 3) compileSeconds,
-               round(date_diff('millisecond', {TS.format('execute_started_at')},
+               round(timestampdiff(MILLISECOND, {TS.format('execute_started_at')},
                      {TS.format('execute_completed_at')}) / 1000.0, 3) executeSeconds,
                rows_affected rowsAffected, materialization, full_refresh fullRefresh,
                invocation_id invocationId, message
-        from {EL}.dbt_run_results
+        from {el()}.dbt_run_results
         where name = ? and {TS.format('generated_at')} >= {_since(days)}
         order by ranAt desc
         limit {int(limit)}""", [model_id])
@@ -219,7 +230,7 @@ def daily(days: int = Query(14, ge=1, le=365)) -> dict[str, Any]:
                count(*) filter (where resource_type in ('test','unit_test')
                                   and status = 'pass') testPass,
                count(distinct invocation_id) invocations
-        from {EL}.dbt_run_results
+        from {el()}.dbt_run_results
         where {TS.format('generated_at')} >= {_since(days)}
         group by 1 order by 1""")
     for d in items:
@@ -243,7 +254,7 @@ def slowest(days: int = Query(30, ge=1, le=365),
                round(sum(CAST(execution_time AS DOUBLE)), 1) totalSeconds,
                round(avg(CAST(execution_time AS DOUBLE)), 2) avgSeconds,
                round(max(CAST(execution_time AS DOUBLE)), 2) maxSeconds
-        from {EL}.dbt_run_results
+        from {el()}.dbt_run_results
         where {TS.format('generated_at')} >= {_since(days)}
           and resource_type in ('model','seed','snapshot')
         group by 1 order by totalSeconds desc, name limit {int(limit)}""")
@@ -262,7 +273,7 @@ def failures(days: int = Query(30, ge=1, le=365),
                resource_type resourceType, status, failures,
                round(CAST(execution_time AS DOUBLE), 2) executionTime, message,
                invocation_id invocationId
-        from {EL}.dbt_run_results
+        from {el()}.dbt_run_results
         where {TS.format('generated_at')} >= {_since(days)}
           and status in ('error','fail','warn','skipped')
         order by ranAt desc limit {int(limit)}""")
@@ -289,11 +300,11 @@ def tests(days: int = Query(30, ge=1, le=365),
                count(*) filter (where status = 'warn') warns,
                count(*) filter (where status in ('fail','error')) fails,
                max(failures) maxFailures,
-               max({TS.format('detected_at')}) lastRunAt,
-               max({TS.format('detected_at')}) filter
+               max(detected_at) lastRunAt,
+               max(detected_at) filter
                    (where status in ('fail','error','warn')) lastIssueAt
-        from {EL}.elementary_test_results
-        where {TS.format('detected_at')} >= {_since(days)}
+        from {el()}.elementary_test_results
+        where detected_at >= {_since(days)}
         group by all
         order by fails desc, warns desc, runs desc
         limit {int(limit)}""")
@@ -305,13 +316,13 @@ def tests(days: int = Query(30, ge=1, le=365),
 @router.get("/tests/daily")
 def tests_daily(days: int = Query(14, ge=1, le=365)) -> dict[str, Any]:
     items = _rows(f"""
-        select cast({TS.format('detected_at')} as date) date,
+        select cast(detected_at as date) date,
                count(*) runs,
                count(*) filter (where status = 'pass') passes,
                count(*) filter (where status = 'warn') warns,
                count(*) filter (where status in ('fail','error')) fails
-        from {EL}.elementary_test_results
-        where {TS.format('detected_at')} >= {_since(days)}
+        from {el()}.elementary_test_results
+        where detected_at >= {_since(days)}
         group by 1 order by 1""")
     for d in items:
         d["passRate"] = round((d["passes"] or 0) / d["runs"] * 100, 1) if d["runs"] else None
@@ -334,11 +345,11 @@ def test_history(test_name: str,
     이력 조회» 가 정상 요청이다 — 모델과 달리 지금 존재하는지가 조건이 아니다.
     """
     items = _rows(f"""
-        select {TS.format('detected_at')} ranAt, status, failures, severity,
+        select detected_at ranAt, status, failures, severity,
                test_type testType, table_name tableName, column_name columnName,
                test_unique_id testUniqueId
-        from {EL}.elementary_test_results
-        where test_name = ? and {TS.format('detected_at')} >= {_since(days)}
+        from {el()}.elementary_test_results
+        where test_name = ? and detected_at >= {_since(days)}
         order by ranAt desc
         limit {int(limit)}""", [test_name])
     return {"testName": test_name, "items": items, "total": len(items), "days": days}

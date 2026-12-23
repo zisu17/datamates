@@ -1,22 +1,23 @@
-# 로컬 데이터 플랫폼 — 저장(MinIO) + 카탈로그(Iceberg REST)
+# 로컬 데이터 플랫폼 — Postgres(메타스토어·Airflow) + Airflow + Data Mates
 #
-#   docker compose -f docker/compose.yml up -d      # 기동
-#   ./scripts/bootstrap_catalog.sh
-#   docker compose -f docker/compose.yml down       # 종료 (데이터는 볼륨에 남는다)
+#   docker compose --env-file .env -f docker/compose.yml up -d    # 기동 (저장소 루트에서)
+#   docker compose --env-file .env -f docker/compose.yml down     # 종료 (볼륨은 남는다)
+#
+# 웨어하우스는 Databricks 다. 로컬에는 저장소·카탈로그 컨테이너가 없다 — 데이터는 Delta
+# 테이블, 물리 메타데이터는 Unity Catalog 에 있다. 접속 값(DATABRICKS_*)은 저장소 루트의
+# .env 에 두고 --env-file 로 넘긴다. .env 는 git 이 무시한다. 토큰을 이 파일에 적지 않는다.
 #
 # 이 파일 안의 상대경로는 **이 파일이 있는 docker/ 기준**이다. compose 는 첫 -f 파일의
 # 디렉터리를 프로젝트 디렉터리로 잡는다 — 저장소 루트를 걸 때 ../ 가 붙는 이유다.
-#
-# 테이블 데이터는 MinIO의 s3://warehouse/ 경로에 저장한다.
 
 # 프로젝트 이름을 고정한다. 지정하지 않으면 compose 가 «디렉터리 이름» 을 쓰는데,
 # 그러면 저장소 폴더를 옮기거나 이름을 바꾸는 순간 볼륨 접두사가 달라져
-# 웨어하우스(minio-data)와 Airflow 메타DB(airflow-home)가 통째로 새로 만들어진다.
+# 메타스토어(postgres-data)와 Airflow 홈(airflow-home)이 통째로 새로 만들어진다.
 name: datamates
 
 services:
   # -------------------------------------------------------------------------
-  # Postgres — 메타스토어, Airflow 메타DB와 Iceberg 카탈로그의 공용 백엔드.
+  # Postgres — 메타스토어와 Airflow 메타DB의 공용 백엔드.
   # -------------------------------------------------------------------------
   postgres:
     image: postgres:16-alpine
@@ -38,91 +39,21 @@ services:
       # -d 로 DB 를 지정하지 않으면 기본 DB 를 보는데, init.sql 이 도는 도중에도
       # 그 DB 는 이미 떠 있어서 healthy 가 먼저 뜬다. 실제로 쓰는 DB 를 찍어야
       # 뒤따르는 서비스가 「DB 가 아직 없다」로 죽지 않는다.
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-datamates} -d iceberg"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-datamates} -d airflow"]
       interval: 5s
       timeout: 3s
       retries: 20
-
-  minio:
-    image: minio/minio:latest
-    container_name: minio
-    command: server /data --console-address ":9001"
-    ports:
-      - "9000:9000"   # S3 API
-      - "9001:9001"   # 웹 콘솔
-    environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
-    volumes:
-      - minio-data:/data
-    healthcheck:
-      test: ["CMD", "mc", "ready", "local"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-
-  # 버킷 생성용 1회성 컨테이너. 완료 후 종료된다.
-  minio-init:
-    image: minio/mc:latest
-    container_name: minio-init
-    depends_on:
-      minio:
-        condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-minioadmin} ${MINIO_ROOT_PASSWORD:-minioadmin} &&
-      mc mb --ignore-existing local/warehouse &&
-      mc mb --ignore-existing local/landing &&
-      echo '버킷 준비 완료: warehouse(Iceberg 테이블), landing(원천 CSV)'
-      "
-
-  iceberg-rest:
-    # 기본 이미지는 SQLite JDBC 드라이버만 번들한다. Postgres 로 붙으려면
-    # 드라이버를 더한 이미지가 필요하다 — docker/iceberg-rest/Dockerfile 참고.
-    build:
-      context: ./iceberg-rest
-    image: local/iceberg-rest-pg:1.10.1
-    container_name: iceberg-rest
-    depends_on:
-      minio:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-    ports:
-      - "8181:8181"
-    environment:
-      CATALOG_WAREHOUSE: s3://warehouse/
-      # HadoopFileIO(로컬 파일) → S3FileIO(오브젝트 스토리지)
-      CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
-      CATALOG_S3_ENDPOINT: http://minio:9000
-      # MinIO 는 가상호스트 스타일(bucket.host)을 쓰지 않으므로 path-style 이 필요하다.
-      CATALOG_S3_PATH__STYLE__ACCESS: "true"
-      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
-      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
-      AWS_REGION: us-east-1
-      # 카탈로그 메타데이터(네임스페이스·테이블 포인터)는 Postgres에 영속화한다.
-      CATALOG_URI: jdbc:postgresql://postgres:5432/iceberg
-      CATALOG_JDBC_USER: ${POSTGRES_USER:-datamates}
-      CATALOG_JDBC_PASSWORD: ${POSTGRES_PASSWORD:-datamates}
-      # Iceberg CatalogProperties.CLIENT_POOL_SIZE에 해당한다.
-      CATALOG_CLIENTS: "8"
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8181/v1/config"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
 
   # -------------------------------------------------------------------------
   # Airflow — 오케스트레이션. dbt 는 이미지 안 별도 venv(/opt/dbt-venv)에 있다.
   #
-  # 컨테이너가 datamates_default 네트워크에 있으므로 MinIO·Iceberg REST 를 **서비스 이름**으로
-  # 부른다. profiles.yml 의 엔드포인트가 env_var 로 파라미터화돼 있어서
-  # 프로필 파일은 손대지 않고 환경변수만 바꿔 끼운다.
+  # dbt 는 Databricks 에 쓰기 토큰으로 붙는다. profiles.yml 이 접속 값을 env_var 로 읽으므로
+  # 프로필 파일에는 토큰이 없고, 값은 여기 환경변수로만 들어온다.
   # -------------------------------------------------------------------------
   airflow:
     # 스택 전체가 이 **한 이미지**를 쓴다(docker/datamates/Dockerfile).
     # Airflow, Data Mates, Superset 이 같은 이미지를 서로 다른 command 로 실행한다 —
-    # 받을 것이 하나뿐이고, 세 쪽의 dbt·DuckDB 버전이 구조적으로 어긋날 수 없다.
+    # 받을 것이 하나뿐이고, 세 쪽의 dbt·드라이버 버전이 구조적으로 어긋날 수 없다.
     #
     # 이 서비스만 ENTRYPOINT 를 덮지 않는다. 베이스의 /entrypoint 가 `standalone` 을
     # airflow 하위 명령으로 해석해 주기 때문이다.
@@ -130,13 +61,9 @@ services:
     # build: 를 두지 않는 이유 — 그게 있으면 이미지가 없는 새 기기에서 `up` 이 pull 대신
     # 로컬 빌드를 시작한다. 에뮬레이션까지 걸리면 수십 분이라, 올려 둔 이미지를 받는 편이
     # 낫다. 다시 만들 일이 있으면 docs/SETUP.md 의 빌드 명령을 쓴다.
-    image: &image zisu17/datamates:1.0.0
+    image: &image zisu17/datamates:2.0.0
     container_name: airflow
     depends_on:
-      minio:
-        condition: service_healthy
-      iceberg-rest:
-        condition: service_healthy
       postgres:
         condition: service_healthy
     ports:
@@ -159,18 +86,17 @@ services:
       # 여기서는 DAG 수가 적으니 15초로 줄여 저장 직후 바로 돌 수 있게 한다.
       AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL: "15"
 
-      # --- dbt 가 컨테이너 안에서 볼 엔드포인트 ---
-      # 호스트에서는 localhost:8181 / localhost:9000 이지만 여기서는 서비스 이름이다.
-      ICEBERG_REST_URI: http://iceberg-rest:8181
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      # --- dbt 가 붙을 웨어하우스 (값은 --env-file 의 .env 에서 온다) ---
+      # 쓰기 토큰이다. dbt 가 테이블을 만든다.
+      DATABRICKS_HOST: ${DATABRICKS_HOST:-}
+      DATABRICKS_HTTP_PATH: ${DATABRICKS_HTTP_PATH:-}
+      DATABRICKS_TOKEN: ${DATABRICKS_TOKEN:-}
+      DATABRICKS_CATALOG: ${DATABRICKS_CATALOG:-}
 
       # dbt 프로젝트는 마운트한 저장소의 dbt/ 안에 있다.
       # DBT_PROJECT_DIR 이 있으면 어느 워킹디렉터리에서 dbt 를 불러도 찾는다.
       DBT_PROJECT_DIR: /opt/project/dbt
       DBT_PROFILES_DIR: /opt/project/dbt/profiles
-      DBT_SCHEMA: analytics
       DBT_TARGET: local
       # 프로젝트를 읽기전용으로 마운트하므로 산출물은 컨테이너 쪽에 쓴다.
       # 호스트에서 돌린 dbt 의 target/ 과 섞이지 않는 효과도 있다.
@@ -179,12 +105,6 @@ services:
       # 익명 사용 통계를 끄면 dbt 가 profiles 디렉터리에 .user.yml 을 쓰지 않는다.
       # (읽기전용 마운트라 쓰기를 시도하면 안 된다)
       DO_NOT_TRACK: "1"
-      # DuckLake 카탈로그. 호스트에서는 localhost 지만 컨테이너에서는 서비스 이름이다 —
-      # dbt 프로필·warehouse.py·ingest.py 가 모두 이 값들로 같은 카탈로그에 붙는다.
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: "5432"
-      POSTGRES_USER: ${POSTGRES_USER:-datamates}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-datamates}
     volumes:
       - ../dags:/opt/airflow/dags
       # 프로젝트는 읽기전용. 컨테이너가 호스트 파일을 건드리지 못하게 한다.
@@ -249,14 +169,10 @@ services:
       retries: 5
     container_name: datamates
     depends_on:
-      minio:
-        condition: service_healthy
-      iceberg-rest:
-        condition: service_healthy
-      # DuckLake 카탈로그. 없으면 미리보기·이력이 통째로 503 이다.
+      # 메타스토어.
       postgres:
         condition: service_healthy
-      # 기동할 때 Iceberg 커밋용 풀을 만들고 admin 비밀번호를 읽는다.
+      # 기동할 때 웨어하우스 쓰기 풀을 만들고 admin 비밀번호를 읽는다.
       # Airflow 가 준비되기 전에 뜨면 그 둘이 실패한 채로 서비스가 산다.
       airflow:
         condition: service_healthy
@@ -265,10 +181,25 @@ services:
     environment:
       # 컨테이너에서 본 이웃들. 호스트에서 띄울 때는 전부 localhost 다.
       AIRFLOW_BASE_URL: http://airflow:8080
-      ICEBERG_REST_URI: http://iceberg-rest:8181
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+
+      # 웨어하우스. 쓰기 토큰은 수집이, 읽기 전용 토큰은 미리보기·이력과 Superset 이 쓴다.
+      DATABRICKS_HOST: ${DATABRICKS_HOST:-}
+      DATABRICKS_HTTP_PATH: ${DATABRICKS_HTTP_PATH:-}
+      DATABRICKS_TOKEN: ${DATABRICKS_TOKEN:-}
+      DATABRICKS_TOKEN_READONLY: ${DATABRICKS_TOKEN_READONLY:-}
+      DATABRICKS_CATALOG: ${DATABRICKS_CATALOG:-}
+      # 데이터셋을 여럿 두는 폴더(저장소 기준, 예: examples). 주면 위의 카탈로그는 «처음 여는 데이터셋» 이 된다.
+      DATAMATES_TENANTS_DIR: ${DATAMATES_TENANTS_DIR:-}
+      # 수집이 적재하는 스키마(기본 raw). Olist 예제는 bronze 다.
+      DATAMATES_RAW_SCHEMA: ${DATAMATES_RAW_SCHEMA:-raw}
+      DATAMATES_TIMEZONE: ${DATAMATES_TIMEZONE:-Asia/Seoul}
+      # 시맨틱 그래프(Graph MCP 서버). 있으면 홈이 «정의와 테이블이 어긋남» 을 확인한다. 없으면 건너뛴다.
+      DATAMATES_GRAPH_URL: ${DATAMATES_GRAPH_URL:-}
+      DATAMATES_GRAPH_TOKEN: ${DATAMATES_GRAPH_TOKEN:-}
+      # 메타 관리가 지표 초안을 쓰는 정의 파일. 호스트의 semantic-definitions 사본을 아래 volumes 가
+      # /opt/semantic 에 건다. 비우면 메타 관리는 읽기만 한다.
+      DATAMATES_SEMANTIC_DIR: /opt/semantic
+      DATAMATES_SEMANTIC_DEFINITION: ${DATAMATES_SEMANTIC_DEFINITION:-}
 
       # Superset 은 같은 compose 프로젝트(datamates)라 서비스 이름으로 닿는다.
       # docker/compose.superset.yml 을 함께 넘기지 않으면 분석 화면만 응답하지 못한다
@@ -276,7 +207,7 @@ services:
       SUPERSET_BASE_URL: http://superset:8088
 
       # 생성되는 DAG 파일에 그대로 박히는 주소다. 수집 DAG 이 이 주소로 적재를 요청한다
-      # (적재 엔진 pyiceberg 는 API 쪽에만 있다). 앱이 호스트에 있을 때는
+      # (적재 코드는 API 쪽에만 있다). 앱이 호스트에 있을 때는
       # host.docker.internal:8000 이지만, 같은 네트워크에 들어왔으니 서비스 이름을 쓴다.
       DATAMATES_CONTAINER_API: http://datamates:8000/api/v1
 
@@ -284,14 +215,14 @@ services:
       # 컨테이너의 이 자리에 걸어 주고, config.py 의 DBT_DIR 이 이 값을 읽는다.
       DBT_PROJECT_DIR: /opt/project/dbt
       DBT_PROFILES_DIR: /opt/project/dbt/profiles
-      DBT_SCHEMA: analytics
       DBT_TARGET: local
       # DBT_TARGET_PATH 를 airflow 처럼 컨테이너 안으로 돌리면 안 된다. 앱이 자기가 만든
       # manifest.json 을 프로젝트의 target/ 에서 읽어 카탈로그·계보를 그리므로,
       # 쓰는 곳과 읽는 곳이 갈리면 화면이 빈다.
       #
-      # DuckLake 카탈로그. airflow 와 같은 값을 봐야 한다 — dbt 가 쓴 스냅샷을
-      # warehouse.py·ingest.py 가 같은 카탈로그에서 읽는다(config.py 의 dbt_env 참고).
+      # 메타스토어(Postgres). 다른 DB 를 쓰려면 DATAMATES_DATABASE_URL 로 통째로 준다
+      # (예: 예전 메타스토어를 남겨 두고 새 프로젝트를 따로 시작할 때).
+      DATAMATES_DATABASE_URL: ${DATAMATES_DATABASE_URL:-postgresql://${POSTGRES_USER:-datamates}:${POSTGRES_PASSWORD:-datamates}@postgres:5432/datamates}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_USER: ${POSTGRES_USER:-datamates}
@@ -306,10 +237,11 @@ services:
       # Airflow 가 만든 admin 비밀번호 파일을 읽기 위해 홈을 읽기전용으로 건다.
       # 컨테이너 안에는 docker CLI 가 없어서 docker exec 로 읽을 수 없다.
       - airflow-home:/opt/airflow:ro
+      # semantic-definitions 저장소 사본. 화면에서 저장한 지표 초안이 이 파일에 쓰인다(PR 은 사람이 올린다).
+      - ${DATAMATES_SEMANTIC_DIR:-../.datamates/semantic}:/opt/semantic
 
+# 예전 구성의 볼륨(minio-data · iceberg-catalog)은 여기서 빠졌지만 지워지지는 않는다.
+# compose 는 선언에서 빠진 볼륨을 건드리지 않는다 — 예전 구성으로 돌아가면 그대로 보인다.
 volumes:
-  minio-data:
   airflow-home:
   postgres-data:
-  iceberg-catalog:
-    external: true
