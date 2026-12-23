@@ -6,8 +6,8 @@ openNewModel = (function (base) {
     base();
     const m = $('.modal'); if (!m) return;
     const b = $('.modal-b', m);
-    if (b) b.insertBefore(el(`<div class="rule" style="margin-bottom:12px">${ic14('info')}<span>${MODEL_RULE}
-      SQL 안에서 CTE는 여러 개 쓸 수 있지만, 문장과 출력 테이블은 하나입니다.</span></div>`), b.firstChild);
+    if (b) b.insertBefore(el(`<div class="note info" style="margin-bottom:12px">${ic14('info')}<span>${MODEL_RULE}
+      SQL 안에서 CTE는 여러 개 사용할 수 있지만, 문장과 출력 테이블은 하나입니다.</span></div>`), b.firstChild);
     fixTerms(m);
   };
 })(openNewModel);
@@ -24,7 +24,7 @@ sqlView = (function (base) {
       save.onclick = () => {
         const a = sqlAudit(box.value);
         if (a.stmts > 1) { toast(`SQL 문장이 ${a.stmts}개입니다. 모델 하나는 SQL 하나여야 합니다.`, 'err'); return; }
-        if (a.ddl) { toast(`${a.ddl} 은(는) 쓸 수 없습니다. 모델은 SELECT 하나로 정의합니다.`, 'err'); return; }
+        if (a.ddl) { toast(`${a.ddl} 은(는) 사용할 수 없습니다. 모델은 SELECT 하나로 정의합니다.`, 'err'); return; }
         old();
       };
     }

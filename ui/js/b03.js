@@ -75,11 +75,11 @@ function sqlView(node) {
     <span class="empty-t">데이터 모델을 선택해 주세요.</span></div></div>`);
   const d = n.ref;
   if (!d.sql) return el(`<div class="f1" style="display:grid;place-items:center"><div class="empty">${ic('db')}
-    <span class="empty-t">${esc(d.name)}은(는) 원천 데이터입니다.</span><span>원천 데이터는 SQL 없이 그대로 들어옵니다.</span></div></div>`);
+    <span class="empty-t">${esc(d.name)}은(는) 원천 데이터입니다.</span><span>원천 데이터는 SQL 정의가 없습니다.</span></div></div>`);
   const w = el(`<div class="f1 col" style="min-height:0;background:var(--surface)">
     <div class="row g8" style="padding:9px 14px;border-bottom:1px solid var(--line-2)">
       <span class="b6 t13">${esc(d.name)}</span><span class="sub">${esc(d.phys)}</span>
-      <span class="t11 fnt sp">${ic14('info')} <b>ref()</b> 로 다른 데이터를 부르면 캔버스에 연결선이 자동으로 그려집니다.</span>
+      <span class="t11 fnt sp">${ic14('info')} <b>ref()</b> 로 다른 데이터를 참조하면 캔버스에 연결선이 자동으로 그려집니다.</span>
     </div>
     <textarea class="inp mono" id="sqlBox" spellcheck="false"
       style="flex:1;min-height:0;border:0;border-radius:0;font-size:var(--fs-sm);line-height:1.7;resize:none">${esc(d.sql)}</textarea>

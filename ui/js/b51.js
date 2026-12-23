@@ -2,7 +2,7 @@
 
 
 (function () {
-  const LSK = 'datamates.catalog.tree.v1';
+  const LSK = TREE_KEY;
 
 
 
@@ -76,13 +76,13 @@
 
   /* ── 폴더 만들기 · 이름 변경 · 이동 · 삭제 ── */
   function newFolder(grp, parent) {
-    const h = '<div class="modal-h"><span class="modal-t">' + (parent ? '하위 폴더 만들기' : '새 폴더') + '</span>'
+    const h = '<div class="modal-h"><span class="modal-t">' + (parent ? '하위 폴더 생성' : '새 폴더') + '</span>'
       + '<button class="iconbtn sp" data-close>' + ic('x') + '</button></div>'
       + '<div class="modal-b"><div class="frm">'
       + '<div class="fr"><span class="fr-l">폴더 이름</span><input class="inp" id="nfN"></div>'
-      + '<span class="fr-h">최상위에 만들어집니다. 만든 뒤 끌어다 놓아 위치를 옮길 수 있습니다.</span>'
+      + '<span class="fr-h">최상위에 생성됩니다. 생성 후 드래그하여 위치를 변경할 수 있습니다.</span>'
       + '</div></div><div class="modal-f"><button class="btn sp" data-close>취소</button>'
-      + '<button class="btn pri" id="nfOk">폴더 만들기</button></div>';
+      + '<button class="btn pri" id="nfOk">폴더 생성</button></div>';
     const { m, close } = modal(h, { sm: true });
     const inp = $('#nfN', m); setTimeout(() => inp.focus(), 0);
     const ok = () => {
@@ -90,7 +90,7 @@
       if (!nm) { toast('폴더 이름을 입력해 주세요.', 'warn'); return; }
       const id = 'fd' + Date.now();
       FOLDERS.push({ id: id, name: nm, grp: grp, parent: null });
-      close(); save(); render(); toast('' + nm + ' 폴더를 만들었습니다.');
+      close(); save(); render(); toast('' + nm + ' 폴더를 생성했습니다.');
     };
     $('#nfOk', m).onclick = ok;
     inp.onkeydown = (e) => { if (e.key === 'Enter') ok(); };
@@ -111,14 +111,14 @@
       + '<button class="iconbtn sp" data-close>' + ic('x') + '</button></div>'
       + '<div class="modal-b"><div class="frm"><div class="fr"><span class="fr-l">' + esc2(f.name) + '</span>'
       + '<select class="inp" id="mfP">' + whereOpts(f.grp, f.parent, f.id) + '</select>'
-      + '<span class="fr-h">' + f.grp + ' 안에서만 옮길 수 있습니다.</span></div></div></div>'
+      + '<span class="fr-h">' + f.grp + ' 안에서만 이동할 수 있습니다.</span></div></div></div>'
       + '<div class="modal-f"><button class="btn sp" data-close>취소</button><button class="btn pri" id="mfOk">이동</button></div>';
     const { m, close } = modal(h, { sm: true });
     $('#mfOk', m).onclick = () => {
       const v = $('#mfP', m).value.split('|');
-      if (v[0] !== f.grp) { toast('다른 영역으로는 옮길 수 없습니다.', 'warn'); return; }
+      if (v[0] !== f.grp) { toast('다른 영역으로는 이동할 수 없습니다.', 'warn'); return; }
       f.parent = v[1] || null; if (v[1]) S.fdrOpen[v[1]] = true;
-      close(); save(); render(); toast('' + f.name + ' 을(를) 옮겼습니다.');
+      close(); save(); render(); toast('' + f.name + ' 을(를) 이동했습니다.');
     };
   }
   function delFolder(f) {
@@ -127,9 +127,9 @@
     const subs = ids.length - 1;
     confirmBox({ title: '폴더 삭제', ok: '폴더만 삭제', danger: true,
       body: '' + f.name + ' 폴더를 삭제하시겠습니까?\n\n'
-        + (subs ? '하위 폴더 ' + subs + '개도 함께 사라집니다.\n' : '')
+        + (subs ? '하위 폴더 ' + subs + '개도 함께 제거됩니다.\n' : '')
         + (n ? '안에 있던 ' + n + '개 항목은 미분류 로 이동합니다.\n' : '')
-        + '분류만 없어지고 원천 데이터·데이터 모델은 그대로 남습니다.' },
+        + '분류만 삭제되며 원천 데이터·데이터 모델은 유지됩니다.' },
       () => {
         D.forEach(d => { if (ids.includes(d.folder)) d.folder = null; });
         ids.forEach(id => { const i = FOLDERS.findIndex(x => x.id === id); if (i >= 0) FOLDERS.splice(i, 1);
@@ -146,14 +146,14 @@
       + '<button class="iconbtn sp" data-close>' + ic('x') + '</button></div>'
       + '<div class="modal-b"><div class="frm"><div class="fr"><span class="fr-l">' + esc2(d.name) + '</span>'
       + '<select class="inp" id="miF"><option value="">미분류</option>' + opts + '</select>'
-      + '<span class="fr-h">분류만 바뀝니다. 테이블 위치는 그대로입니다.</span></div></div></div>'
+      + '<span class="fr-h">분류만 변경됩니다. 테이블 위치는 유지됩니다.</span></div></div></div>'
       + '<div class="modal-f"><button class="btn sp" data-close>취소</button><button class="btn pri" id="miOk">이동</button></div>';
     const { m, close } = modal(h, { sm: true });
     $('#miOk', m).onclick = () => {
       d.folder = $('#miF', m).value || null;
       if (d.folder) S.fdrOpen[d.folder] = true;
       close(); save(); render();
-      toast(d.folder ? '' + pathOf(d.folder).join(' / ') + ' 으로 옮겼습니다.' : '미분류 로 옮겼습니다.');
+      toast(d.folder ? '' + pathOf(d.folder).join(' / ') + ' 으로 이동했습니다.' : '미분류 로 이동했습니다.');
     };
   }
   moveModal = (id) => moveItem(byId(id));
@@ -161,7 +161,7 @@
   function setHidden(ids, hide) {
     ids.forEach(id => hide ? HID.add(id) : HID.delete(id));
     save(); render();
-    toast(hide ? '폴더 ' + ids.length + '개를 숨겼습니다. 상단 눈 아이콘으로 다시 볼 수 있습니다.'
+    toast(hide ? '폴더 ' + ids.length + '개를 숨겼습니다. 상단 눈 아이콘에서 다시 표시할 수 있습니다.'
                : '폴더 ' + ids.length + '개를 다시 표시합니다.');
   }
 
@@ -169,7 +169,7 @@
   function buildRows(q) {
     const rows = [];
     if (q) {
-      const res = D.filter(d => (d.name + ' ' + d.phys + ' ' + (d.desc || '')).toLowerCase().includes(q))
+      const res = D.filter(d => (d.name + ' ' + d.phys + ' ' + metaDesc(d).text).toLowerCase().includes(q))
         .filter(d => S.showHidden || !folderOf(d) || !isHidden(folderOf(d)));
       GRPS.forEach(g => {
         const list = res.filter(d => grpOf(d) === g);
@@ -226,7 +226,7 @@
       }
       if (target) S.fdrOpen[target] = true;
       save(); render();
-      toast(target ? '' + pathOf(target).join(' / ') + ' 으로 옮겼습니다.' : '미분류 로 옮겼습니다.');
+      toast(target ? '' + pathOf(target).join(' / ') + ' 으로 이동했습니다.' : '미분류 로 이동했습니다.');
     });
   }
 
@@ -234,7 +234,7 @@
   function paintTree(host, q, opts) {
     host.innerHTML = ''; host.classList.add('tg');
     const rows = buildRows(q);
-    if (!rows.length) { host.appendChild(el('<div class="tg-note">일치하는 항목이 없습니다. 검색어를 줄여 보세요.</div>')); return; }
+    if (!rows.length) { host.appendChild(el('<div class="tg-note">검색 결과가 없습니다.</div>')); return; }
     if (q) host.appendChild(el('<div class="tg-res">검색 결과 ' + rows.filter(r => r.k === 'i').length + '건 · 폴더 경로를 함께 표시합니다</div>'));
 
     const nodes = [];
@@ -291,7 +291,7 @@
       }
 
       else if (r.k === 'e') {
-        node = el('<div class="tg-r e ' + (r.dim ? 'dim' : '') + '" style="padding-left:' + (pad + 17) + 'px"><span class="tg-e">비어 있음 — 여기로 끌어다 놓으세요</span></div>');
+        node = el('<div class="tg-r e ' + (r.dim ? 'dim' : '') + '" style="padding-left:' + (pad + 17) + 'px"><span class="tg-e">비어 있음 — 드래그하여 추가</span></div>');
         if (opts.edit) dropInto(node, r.f.id, r.f.grp);
       }
 
@@ -332,7 +332,7 @@
       let done = false;
       const fin = (ok) => { if (done) return; done = true;
         const v = inp.value.trim();
-        if (ok && v && v !== f.name) { f.name = v; save(); render(); toast('폴더 이름을 바꿨습니다. 데이터에는 영향이 없습니다.'); }
+        if (ok && v && v !== f.name) { f.name = v; save(); render(); toast('폴더 이름을 변경했습니다. 데이터에는 영향이 없습니다.'); }
         else render(); };
       inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') fin(true); else if (e.key === 'Escape') fin(false); };
       inp.onblur = () => fin(true);
@@ -342,14 +342,14 @@
       const sel = selFolders();
       const many = sel.length > 1 && sel.includes(f.id);
       popMenu(x, y, [
-        { icon: 'folderp', label: '하위 폴더 만들기', run: () => newFolder(f.grp, f.id) },
+        { icon: 'folderp', label: '하위 폴더 생성', run: () => newFolder(f.grp, f.id) },
         { icon: 'plus', label: '같은 위치에 새 폴더', run: () => newFolder(f.grp, f.parent) },
         '-',
         { icon: 'pen', label: '이름 변경', run: () => rename(node, f) },
         { icon: 'move', label: '이동', run: () => moveFolder(f) },
         { icon: r.own ? 'eye' : 'eyeoff',
           label: many ? (r.own ? '선택한 폴더 ' + sel.length + '개 표시' : '선택한 폴더 ' + sel.length + '개 숨기기')
-                      : (r.own ? '다시 표시' : (r.hidden ? '상위 폴더가 숨김 — 여기서 숨기기' : '숨기기')),
+                      : (r.own ? '다시 표시' : (r.hidden ? '상위 폴더 숨김 — 이 항목 숨기기' : '숨기기')),
           run: () => setHidden(many ? sel : [f.id], !r.own) },
         { icon: 'star', label: FAV.has(f.id) ? '즐겨찾기 해제' : '즐겨찾기',
           run: () => { FAV.has(f.id) ? FAV.delete(f.id) : FAV.add(f.id); save(); render(); } },
@@ -372,22 +372,21 @@
        오른쪽 클릭 메뉴의 「폴더 이동」도 그대로 남아 있어 길이 둘이다. */
     const row = el('<div class="tg-r i ' + (S.sel === d.id ? 'on' : '') + (off ? ' off' : '')
       + '" tabindex="0" draggable="true"'
-      + ' style="padding-left:' + (pad + 13) + 'px"'
-      + ' title="' + esc2(d.name) + '\n' + esc2(d.phys) + (d.desc ? '\n' + esc2(d.desc) : '')
+      + ' style="padding-left:' + (pad + 5) + 'px"'
+      + ' title="' + esc2(d.name) + '\n' + esc2(d.phys) + (metaDesc(d).text ? '\n' + esc2(metaDesc(d).text) : '')
       + (off ? '\n\n데이터 맵에서 제외됨' : '') + '">'
-      + '<span class="tg-i" style="color:' + grpColor(d) + '">' + ic14(d.kind === 'source' ? 'tbl' : 'cube') + '</span>'
       + '<span class="tg-n">' + hit(d.name, q) + '</span>'
       + (fav ? '<span class="tg-fav">' + ic14('star') + '</span>' : '')
       + (st !== 'ok' ? '<span style="color:var(--' + (st === 'err' ? 'err' : 'warn') + ');display:flex;flex:none" title="품질 '
           + (st === 'err' ? '실패' : '주의') + '">' + ic14(st === 'err' ? 'xc' : 'alert') + '</span>' : '')
       + (path ? '<span class="tg-path">' + esc2(path) + '</span>' : '')
-      + (off ? '<button class="tg-b" data-mapon title="데이터 맵에 다시 넣기">' + ic14('plus') + '</button>'
-             : '<button class="tg-b" data-mapoff title="데이터 맵에서 제외">' + ic14('minus') + '</button>')
+      + (off ? '<button class="tg-b" data-mapon title="맵에 표시" aria-label="맵에 표시">' + ic14('plus') + '</button>'
+             : '<button class="tg-b" data-mapoff title="맵에서 제외" aria-label="맵에서 제외">' + ic14('minus') + '</button>')
       + '</div>');
     row.onclick = (ev) => { if (ev.target.closest('button')) return;
       /* 맵에서 빠진 모델을 고르면 볼 것이 없다 — 누르면 다시 넣고 고른다. */
-      if (linHidden(d.id)) { linToggleHide(d.id); S.sel = d.id; render(); return; }
-      S.sel = d.id; render(); };
+      if (linHidden(d.id)) S.linHide[d.id] = false;
+      linPick(d.id); };
     const mo = $('[data-mapoff]', row);
     if (mo) mo.onclick = (ev) => { ev.stopPropagation(); linToggleHide(d.id); };
     const mn = $('[data-mapon]', row);
@@ -398,9 +397,7 @@
   /* ── 표시할 폴더 고르기 (N of M) ── */
   function visPop(anchor) {
     document.querySelectorAll('.tg-pop,.vis-pop').forEach(p => p.remove());
-    const pop = el('<div class="vis-pop" style="position:fixed;z-index:90;width:256px;max-height:60vh;overflow:auto;'
-      + 'background:var(--surface);border:1px solid var(--line);border-radius:var(--r-s);'
-      + 'box-shadow:0 12px 32px rgba(17,21,31,.18);padding:4px 0"></div>');
+    const pop = el('<div class="tg-pop vis-pop" style="width:256px;max-height:60vh;overflow:auto"></div>');
     const rowCss = 'display:flex;align-items:center;gap:7px;width:100%;background:none;border:0;'
       + 'font:inherit;color:inherit;text-align:left;padding:5px 10px;cursor:pointer';
 
@@ -436,7 +433,7 @@
             walk(f.id, depth + 1);
           });
         })(null, 0);
-        if (!all.length) pop.appendChild(el('<div class="t11 fnt" style="padding:5px 14px">폴더가 없습니다. 아래에서 만들 수 있습니다.</div>'));
+        if (!all.length) pop.appendChild(el('<div class="t11 fnt" style="padding:5px 14px">폴더가 없습니다.</div>'));
       });
     }
     paint();
@@ -452,32 +449,28 @@
   modelList = function () {
     const totF = FOLDERS.length, onF = FOLDERS.filter(f => !isHidden(f.id)).length;
     const sel = selFolders();
-    const left = el('<aside class="mod-l ' + (S.leftOpen ? '' : 'closed') + '" style="' + (S.leftOpen ? 'width:' + S.leftW + 'px' : '') + '">'
-      + '<div class="mod-l-head"><span class="b6 t13">카탈로그</span>'
-      + '<button class="iconbtn sp" id="mLTgl" title="' + (S.leftOpen ? '카탈로그 접기' : '카탈로그 펼치기') + '">' + ic14(S.leftOpen ? 'chevl' : 'menu') + '</button></div>'
+    const left = el('<aside class="mod-l tg-side ' + (S.leftOpen ? '' : 'closed') + '" style="' + (S.leftOpen ? 'width:' + S.leftW + 'px' : '') + '" aria-label="카탈로그">'
+      + (R().canModel ? '<button class="svc-act" title="새 데이터 모델 생성">' + ic('plus') + '<span>새 모델</span></button>' : '')
       + '<div class="mod-l-body f1 col" style="min-height:0">'
-      + '<div class="tg-bar">'
-      + '<button class="iconbtn" id="tgNew" title="새 폴더">' + ic14('folderp') + '</button>'
-      + '<span class="sp"></span>'
-      /* 폴더가 없으면 고를 것도 없다 — «0 of 0» 단추를 두지 않는다 */
-      + (totF ? '<button class="t11" id="tgVis" title="카탈로그에 표시할 폴더 고르기"'
-      + ' style="display:flex;align-items:center;gap:4px;padding:2px 7px;border:1px solid var(--line);'
-      + 'border-radius:999px;background:var(--surface-2);color:var(--muted);cursor:pointer">'
-      + '폴더 ' + onF + '/' + totF + ic14('chevd') + '</button>' : '')
-      + '</div>'
-      + '<div class="tg-srch"><div class="srch">' + ic14('search')
-      + '<input class="inp" id="tgQ" placeholder="이름으로 검색" value="' + esc2(S.ctQ || '') + '"></div></div>'
+      + '<div class="tg-bar"><span class="f1">카탈로그</span>'
+      /* 폴더가 없으면 고를 것도 없다 — «0/0» 단추를 두지 않는다 */
+      + (totF ? '<button class="tg-vis" id="tgVis" title="카탈로그 표시 폴더 선택">폴더 ' + onF + '/' + totF + ic14('chevd') + '</button>' : '')
+      + '<button class="iconbtn" id="tgNew" title="새 폴더" aria-label="새 폴더">' + ic14('folderp') + '</button></div>'
+      + '<div class="tg-srch"><div class="srch">' + ic('search')
+      + '<input class="inp" type="search" id="tgQ" aria-label="카탈로그 검색" placeholder="이름으로 검색" value="' + esc2(S.ctQ || '') + '"></div></div>'
       + (sel.length ? '<div class="tg-sel"><span>폴더 ' + sel.length + '개 선택</span>'
           + '<button id="tgBH">숨기기</button><button id="tgBS">표시</button>'
           + '<button id="tgBX" class="sp">선택 해제</button></div>' : '')
       + '<div class="f1" style="overflow:auto" id="mList"></div>'
       + '</div>' + (S.leftOpen ? '<div class="grip l" id="gripL" title="폭 조절"></div>' : '') + '</aside>');
 
+    left.appendChild(foldBtn('leftOpen'));
+    const nw = $('.svc-act', left);
+    if (nw) nw.onclick = openNewModel;
     const ml = $('#mList', left);
     const q = () => (S.ctQ || '').trim().toLowerCase();
     paintTree(ml, q(), { edit: true, item: itemRow });
     $('#tgQ', left).oninput = (e) => { S.ctQ = e.target.value; paintTree(ml, q(), { edit: true, item: itemRow }); };
-    $('#mLTgl', left).onclick = () => { S.leftOpen = !S.leftOpen; render(); };
     $('#tgNew', left).onclick = () => newFolder('DATA MODEL', null);
     if (totF) $('#tgVis', left).onclick = (ev) => { ev.stopPropagation(); visPop(ev.currentTarget); };
     if (sel.length) {
@@ -498,7 +491,7 @@
       + '<input class="inp" id="pQ" placeholder="이름으로 검색" value="' + esc2(S.ctPQ || '') + '"></div></div>'
       + '<div class="f1" style="overflow:auto" id="pcList"></div>'
       + '<div style="padding:7px 10px;border-top:1px solid var(--line-2)">'
-      + '<div class="t11 fnt">카드를 끌어다 놓거나 + 를 누르세요.</div></div></div></aside>');
+      + '<div class="t11 fnt">카드를 드래그하거나 + 를 클릭하세요.</div></div></div></aside>');
     const host = $('#pcList', left);
     const mk = (d, q, pad) => {
       const used = pgraph(pp).nodes.filter(n => n.id === d.id).length;
@@ -524,11 +517,14 @@
 
   HELP.modeling.items = [
     '하나의 SQL로 하나의 데이터 모델을 정의합니다. 출력 테이블도 하나입니다.',
-    '입력은 데이터 수집이 만든 SOURCE 또는 앞서 만든 DATA MODEL 입니다.',
-    '왼쪽 카탈로그 는 데이터가 흐르는 순서 그대로 SOURCE · DATA MODEL · DATA MART 로 나뉩니다.',
-    '모델 사이의 실행 순서는 SQL 의 ref() 가 정합니다 — 따로 잇지 않습니다.',
+    '입력은 데이터 수집이 생성한 SOURCE 또는 앞서 생성한 DATA MODEL 입니다.',
+    '왼쪽 카탈로그 는 데이터 흐름 순서에 따라 SOURCE · DATA MODEL · DATA MART 로 나뉩니다.',
+    '맵에서 화살표를 클릭하면 모델의 컬럼이 표시되고, 컬럼을 선택하면 컬럼 계보가 강조됩니다.',
+    '⌘(윈도우는 Ctrl)를 누른 상태로 모델을 여러 개 선택하면 「파이프라인 생성」을 사용할 수 있습니다.',
+    '모델 상세 「정의」 탭에서 SQL 과 연결된 지표를 확인합니다. 모델 설명과 지표는 메타 관리에서 편집합니다.',
+    '모델 사이의 실행 순서는 SQL 의 ref() 가 결정합니다.',
     '여러 모델을 거친 최종 모델만 DATA MART 로 지정합니다. 중간 모델은 내부 가공용입니다.',
-    'DATA MART 로 지정하면 데이터 분석에서 고를 수 있고, 다른 모델의 입력으로는 쓸 수 없습니다.',
+    'DATA MART 로 지정하면 데이터 분석에서 선택할 수 있고, 다른 모델의 입력으로는 사용할 수 없습니다.',
     '폴더 위에서 마우스 오른쪽 버튼 — 하위 폴더·이름 변경·이동·숨기기·즐겨찾기·삭제.',
-    '실행은 하지 않습니다. 언제 돌릴지는 데이터 파이프라인에서 정합니다.'];
+    '실행은 하지 않습니다. 실행 일정은 데이터 파이프라인에서 설정합니다.'];
 })();

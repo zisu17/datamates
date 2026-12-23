@@ -9,5 +9,5 @@ function addPNode(pp, id, x, y) {
   g.nodes.push({ key, id, x: Math.max(0, x != null ? x : 40 + (g.nodes.length % 5) * 60), y: Math.max(0, y != null ? y : 40 + g.nodes.length * 26) });
   S.pipeNodeK = key;
   syncTargets(pp); render();
-  toast(same ? `${byId(id).name} 을(를) 하나 더 놓았습니다.` : `${byId(id).name} 을(를) 캔버스에 놓았습니다.`);
+  toast(same ? `${byId(id).name} 을(를) 추가했습니다.` : `${byId(id).name} 을(를) 캔버스에 추가했습니다.`);
 }

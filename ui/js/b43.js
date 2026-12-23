@@ -99,7 +99,6 @@ pipeCanvas = function (pp, edit) {
   const runs = edit ? null : runsG(pp);
   const w = Math.max(760, ...g.nodes.map(n => n.x + PW + 60), 0) || 760;
   const h = Math.max(420, ...g.nodes.map(n => n.y + PH + 60), 0) || 420;
-  const z0 = S.pipeZoom || 1;
   /* 머리말은 실행 단위 수만 센다. 완료 표식은 일을 하지 않으므로 빼고 센다. */
   const headLabel = `Task ${g.nodes.filter(n => n.kind !== 'marker').length}개`;
   const holder = el(`<div class="f1" style="min-width:0;min-height:0;position:relative;display:flex;flex-direction:column">
@@ -111,14 +110,10 @@ pipeCanvas = function (pp, edit) {
     ${edit ? `<div class="row g8" style="padding:9px 16px;border-bottom:1px solid var(--line-2);background:var(--surface);flex:none">
       <span class="b6 t13">가공 흐름 구성</span></div>` : ''}
     <div class="canvas-wrap" id="pfWrap" style="background-color:var(--canvas-pipe)">
-      <div id="pfSizer" style="position:relative">
-        <div class="canvas" id="pf" style="width:${w}px;height:${h}px">
+      <div>
+        <div class="canvas" id="pf">
           <svg class="edges" id="pfEdges" style="pointer-events:${edit ? 'auto' : 'none'};overflow:visible"></svg>
         </div></div></div>
-    <div class="zoomlbl">
-      <button class="lnk" id="pfFit">화면에 맞추기</button>
-      <span style="margin:0 6px;color:var(--line)">|</span>
-      <button class="lnk" id="pfZ1">배율 ${Math.round(z0 * 100)}%</button></div>
   </div>`);
   const c = $('#pf', holder), svg = $('#pfEdges', holder);
   if (!g.nodes.length) c.appendChild(el(`<div class="empty" style="position:absolute;left:50%;top:90px;transform:translateX(-50%)">
@@ -131,28 +126,20 @@ pipeCanvas = function (pp, edit) {
   });
   setTimeout(() => drawPEdges(pp, c, svg, edit, g), 0);
 
-  const wrap = $('#pfWrap', holder), sizer = $('#pfSizer', holder);
-  wireZoomPan({
-    key: 'pf', wrap, sizer, canvas: c, w, h,
-    get: () => S.pipeZoom || 1, set: (z) => { S.pipeZoom = z; },
-    onZoom: (z) => { const lb = $('#pfZ1', holder); if (lb) lb.textContent = `배율 ${Math.round(z * 100)}%`; },
+  const wrap = $('#pfWrap', holder);
+  wireCanvas({
+    host: holder, wrap, w, h, zoom: 'pipeZoom', pos: 'pipeScroll',
     onDragBox: edit ? {
       start: (k, box) => { S.pipeNodeK = k; $$('.pn', c).forEach(x => x.classList.toggle('sel', x === box)); },
       move: (k, x, y) => { const n = nodeOf(g, k); n.x = x; n.y = y; drawPEdges(pp, c, svg, edit, g); },
     } : null,
   });
-  keepScroll(wrap, 'pipeScroll', () => { const z = S.pipeZoom || 1; return { x: ZPAD, y: ZPAD, w: w * z, h: h * z }; });
-  $('#pfZ1', holder).onclick = () => { S.pipeZoom = 1; S.pipeScroll = null; render(); };
-  $('#pfFit', holder).onclick = () => {
-    const z = Math.max(0.3, Math.min(1, (wrap.clientWidth - 56) / w, (wrap.clientHeight - 56) / h));
-    S.pipeZoom = Math.round(z * 100) / 100; S.pipeScroll = { l: ZPAD - 24, t: ZPAD - 24 }; render();
-  };
 
   if (edit) {
     $$('[data-prm]', c).forEach(b => b.onclick = (ev) => { ev.stopPropagation();
       const k = b.dataset.prm, d = byId(nodeOf(g, k).id);
       confirmBox({ title: '캔버스에서 제거', ok: '제거', danger: true,
-        body: `${d.name} 을(를) 캔버스에서 제거합니다.\n\n연결도 함께 사라지고 실행 순서가 다시 계산됩니다.\n데이터 모델 자체는 삭제되지 않습니다.` },
+        body: `${d.name} 을(를) 캔버스에서 제거합니다.\n\n연결도 함께 제거되며 실행 순서가 다시 계산됩니다.\n데이터 모델 자체는 삭제되지 않습니다.` },
         () => { g.nodes.splice(g.nodes.indexOf(nodeOf(g, k)), 1);
           for (let i = g.edges.length - 1; i >= 0; i--) if (g.edges[i].from === k || g.edges[i].to === k) g.edges.splice(i, 1);
           if (S.pipeNodeK === k) S.pipeNodeK = null;
@@ -187,7 +174,7 @@ pipeCanvas = function (pp, edit) {
       if (byId(nodeOf(g, to).id).kind === 'source') { toast('SOURCE 는 다른 데이터를 입력으로 받지 않습니다.', 'warn'); return; }
       g.edges.push({ from, to });
       const ord = orderG(g);
-      if (ord.indexOf(to) < ord.indexOf(from)) { g.edges.pop(); toast('순환 연결은 만들 수 없습니다.', 'err'); return; }
+      if (ord.indexOf(to) < ord.indexOf(from)) { g.edges.pop(); toast('순환 연결은 생성할 수 없습니다.', 'err'); return; }
       syncTargets(pp); render();
       toast(`${byId(nodeOf(g, from).id).name} → ${byId(nodeOf(g, to).id).name} 연결을 추가했습니다.`);
     };

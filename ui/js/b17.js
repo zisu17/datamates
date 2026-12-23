@@ -18,6 +18,7 @@ pageModeling = function () {
     if (S.dockTab !== 'info' && (S.dockH || 0) < 340) S.dockH = dockDefH();
   }
   S.mView = 'graph';
+  if (!META.graph) metaLoad();            // 모델 설명과 지표는 메타 관리의 것을 보여 준다
 
   seedCanvas();
   if (!S.laidOut) { autoLayout(); S.laidOut = true; }
@@ -28,97 +29,67 @@ pageModeling = function () {
   mod.appendChild(modelList(r));
 
   const center = el('<div class="mod-c"></div>');
-  const bw = barBudget(), full = bw >= 760, mid = bw >= 620, tiny = bw < 400;
-  const L = (a, b) => full ? a : mid ? b : '';
-  center.appendChild(el(`<div class="mod-bar">
-    <span class="row g8" style="padding-left:14px;min-width:0;flex:1 1 auto;overflow:hidden">
-      <span class="b6 t13" style="flex:none">데이터 맵</span>
-      <span class="t11 fnt trunc" id="mhCnt"></span>
-      <button class="iconbtn" id="mhTgl" style="flex:none;width:24px;height:24px"></button></span>
-    <div class="row g6 sp" style="flex:none">
-      ${canEdit && !tiny ? `<button class="btn sm" id="mNew" title="새 데이터 모델을 만듭니다.">${ic14('plus')}${L('새 모델', '새 모델')}</button>` : ''}
-      ${canEdit ? `<button class="btn sm" id="mSaveAll" disabled title="변경사항이 없습니다.">${ic14('save')}${L('저장', '저장')}</button>` : ''}
-      <button class="btn sm" id="mMore" title="보기 옵션 · 삭제">${ic14('chevd')}</button>
-    </div></div>`));
+  const v = LIN.data && linView(), hid = linHideCount();
+  /* 제외한 모델이 있으면 몇 개인지 반드시 말한다 — 가린 것과 없는 것은 다르다.
+     «모델 N개» 는 그려진 수라 제외분이 이미 빠져 있다. */
+  const top = el(`<div class="mod-bar lin-top"><h1>데이터 맵</h1>
+    <span class="t13 mut num">${v ? `모델 ${v.d.nodes.length}개 · 연결 ${v.d.columnEdges.length}개${hid ? ` · <b class="lin-out">제외 ${hid}개</b>` : ''}` : ''}</span>
+    <span class="row"><button class="iconbtn" id="mhOpen" title="컬럼 모두 펼치기" aria-label="컬럼 모두 펼치기">${ic14('plus')}</button>
+      <button class="iconbtn" id="mhClose" title="컬럼 모두 접기" aria-label="컬럼 모두 접기">${ic14('minus')}</button></span>
+    <span class="srch">${ic('search')}<input class="inp" type="search" id="mhQ" aria-label="컬럼 검색" placeholder="컬럼명 검색" value="${esc(S.linQ)}"></span>
+    <span class="t12 mut num" id="mhHit"></span>
+    <span class="row g8 sp"></span></div>`);
+  center.appendChild(top);
 
   S.view = 'canvas';
-  const stage = el('<div class="f1" style="min-height:0;display:flex;flex-direction:column"></div>');
-  stage.appendChild(canvasView());
+  const stage = el('<div class="f1 col" style="min-height:0"></div>');
+  /* 검색할 때는 맵만 다시 그린다 — 화면을 통째로 그리면 한글이 입력 도중에 끊긴다 */
+  const drawMap = () => {
+    const n = LIN.data && linView().hits;
+    $('#mhHit', top).textContent = n == null ? '' : `컬럼 ${n}개`;
+    stage.replaceChildren(canvasView());
+    const w = $('#erdWrap', stage);
+    if (w) w.cv.restore();
+  };
+  const bar = linBar();
+  if (bar) center.appendChild(bar);
   center.appendChild(stage);
+  drawMap();
   center.appendChild(dockView());
   mod.appendChild(center);
-  mod.appendChild(mpView());
 
-  const on = (id, fn) => { const b = $('#' + id, center); if (b && !b.disabled) b.onclick = fn; };
-  on('mNew', openNewModel);
-  on('mMore', (ev) => moreMenu(ev.currentTarget, canEdit));
+  $('#mhQ', top).oninput = (e) => { S.linQ = e.target.value; drawMap(); };
+  /* 모두 펼치기 · 접기 — 상자마다 따로 정한 것은 지우고 새로 시작한다.
+     배율·스크롤은 그대로다. 접을 때는 고른 컬럼도 모델로 되돌린다. */
+  const openAll = (on) => () => {
+    S.linAll = on; S.linOpen = {};
+    if (!on) { S.linQ = ''; if (S.linSel) S.linSel = { id: S.linSel.id }; }
+    render();
+  };
+  $('#mhOpen', top).onclick = openAll(true);
+  $('#mhClose', top).onclick = openAll(false);
 
-
-  const btnRow = $('.mod-bar .row.g6.sp', p);
-  if (btnRow && R().canPipeEdit) {
+  const acts = $('.sp', top);
+  const add = (id, label, kind, go, opt) => { const x = qBtn(label, kind, go, opt); x.id = id; acts.appendChild(x); return x; };
+  if (canEdit) {
+    add('mNew', '새 모델', 'secondary', openNewModel, { icon: 'plus' });
+  }
+  if (r.canPipeEdit) {
+    /* 만들 수 없을 때도 누르면 이유를 말한다 — 흐린 버튼만으로는 무엇을 골라야 하는지 모른다 */
     const st = pselState();
-    const b = el(`<button class="btn sm" id="mNewPipe" ${st.ok ? '' : 'disabled'}
-      title="${esc(st.reason)}">${ic14('plus')}파이프라인 생성</button>`);
-    if (st.ok) b.onclick = () => {
-      if (!LIN.data) return;
+    const x = add('mNewPipe', '파이프라인 생성', 'secondary', () => {
+      if (!st.ok || !LIN.data) { toast(st.reason, 'warn'); return; }
       const { load, read } = pselSplit();
-      const order = pselOrdered(LIN.data).filter(id => load.includes(id));
-      newPipelineModal(null, order, read);
-    };
-    btnRow.insertBefore(b, $('#mMore', btnRow));
+      newPipelineModal(null, pselOrdered(LIN.data).filter(id => load.includes(id)), read);
+    }, { icon: 'flow', title: st.reason });
+    x.classList.toggle('off', !st.ok);
+  }
+  if (canEdit) {
+    const x = el(`<button class="iconbtn" id="mMore" title="더 보기" aria-label="더 보기">${ic14('dots')}</button>`);
+    x.onclick = () => moreMenu(x);
+    acts.appendChild(x);
   }
 
-  /* 제목 옆 개수 — 계보 데이터가 오기 전엔 비워 둔다.
-     제외한 모델이 있으면 몇 개인지 반드시 말한다. 말하지 않으면 «있어야 할 모델이
-     맵에 없다» 가 되어 데이터가 없는 것으로 오해한다 — 가린 것과 없는 것은 다르다.
-     그려진 수를 세므로 제외분은 «모델 N개» 에서 이미 빠져 있다. */
-  const cnt = $('#mhCnt', p);
-  if (cnt && LIN.data) {
-    const hid = Object.keys(S.linHide || {}).filter(k => S.linHide[k]).length;
-    const vis = LIN.data.nodes.filter(n => !(S.linHide || {})[n.id]);
-    const ids = new Set(vis.map(n => n.id));
-    const edges = LIN.data.columnEdges.filter(e => ids.has(e.fromId) && ids.has(e.toId));
-    cnt.textContent = `모델 ${vis.length}개 · 연결 ${edges.length}개`
-      + (hid ? ` · 제외 ${hid}개` : '');
-  }
-
-  /* 컬럼 상세 펼치기/접기 — 모드 전환이 아니라 같은 화면의 확장이다.
-     기본은 모델 관계만, + 를 누르면 모든 상자가 컬럼까지 펼쳐진다. */
-  const tg = $('#mhTgl', p);
-  if (tg) {
-    const open = S.linMode === 'column';
-    tg.innerHTML = ic14(open ? 'minus' : 'plus');
-    tg.title = open ? '컬럼 상세 닫기' : '컬럼 상세 보기';
-    tg.onclick = () => {
-      // 배율·스크롤은 그대로 — 펼침은 맞추기가 아니라 같은 자리의 확장이다.
-      S.linMode = open ? 'model' : 'column';
-      if (S.linMode === 'model' && S.linSel && S.linSel.col) S.linSel = { id: S.linSel.id };
-      render();
-    };
-  }
-
-
-  const sb = $('#mSaveAll', p);
-  if (sb) {
-    const dirty = S.sel && S.__dirty[S.sel];
-    sb.disabled = !dirty;
-    sb.title = dirty ? '변경한 내용을 저장합니다. 저장하면 변경 이력이 자동 기록됩니다.'
-                     : '변경사항이 없습니다.';
-    sb.onclick = async () => {
-      const id = S.sel, d = byId(id), pend = S.__dirty[id];
-      if (!d || !pend) return;
-      sb.disabled = true;
-      try {
-        await api('/models/' + enc(id), {
-          method: 'PATCH', body: JSON.stringify({ description: pend.desc }),
-        });
-        d.desc = pend.desc;
-        delete S.__dirty[id];
-        toast('저장했습니다 — 변경 이력에 기록되었습니다.');
-        render();
-      } catch (e) { sb.disabled = false; fail(e); }
-    };
-  }
   return p;
 };
 

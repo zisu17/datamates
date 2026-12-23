@@ -9,8 +9,9 @@ if (!CAPS.menus.includes('analytics')) CAPS.menus.push('analytics');
 S.anaTab = S.anaTab || 'list';       // 'list' | 대시보드 id
 S.anaTabs = S.anaTabs || [];         // 열린 대시보드 id (탭 순서)
 S.anaView = S.anaView || '';         // '' | 'pick' | 'build' — b54 마법사
-/* (S.anaSideOpen 은 사이드바와 함께 지웠다 — 접을 패널이 없다) */
-S.anaAllDash = S.anaAllDash || false;
+S.anaPart = S.anaPart || 'dash';     // 목록에서 보는 것 — 'dash' 전체 대시보드 | 'mart' 분석 대상 데이터
+S.anaF = S.anaF || '전체';           // 전체 | 즐겨찾기 | 갱신 필요
+S.anaMode = S.anaMode || 'card';     // 카드 | 목록
 S.anaQuery = S.anaQuery || '';   // 대시보드 이름 검색
 
 const ANA = { data: null, error: null, loading: false,
@@ -102,22 +103,14 @@ function anaMenuAt(anchor, items) {
   }, 0);
 }
 
-async function anaToggleFav(it, btn) {
+async function anaToggleFav(it) {
   const next = !it.favorite;
   try {
     await api(`/analytics/assets/${it.kind}/${it.id}/favorite`,
       { method: 'POST', body: JSON.stringify({ on: next }) });
     it.favorite = next;
-    if (btn) {
-      btn.classList.toggle('on', next);
-      /* 툴팁과 보조기술 상태도 같이 바꾼다 — 색만 바뀌면 다음에 누를 때
-         무엇이 일어날지 알 수 없고, 스크린리더에는 아무것도 바뀌지 않는다. */
-      btn.title = next ? '즐겨찾기 해제' : '즐겨찾기';
-      btn.setAttribute('aria-pressed', next ? 'true' : 'false');
-    }
-    /* 즐겨찾기는 「전체 대시보드」 정렬의 기준이다(맨 위로 올라간다).
-       목록에 있을 때만 다시 그린다 — 상세를 보는 중에 화면이 튀지 않게. */
-    if (S.page === 'analytics' && S.anaTab === 'list' && !S.anaView) render();
+    /* 왼쪽 메뉴의 즐겨찾기와 목록 정렬(맨 위로 올라간다)이 함께 바뀐다 */
+    if (S.page === 'analytics') render();
   } catch (e) { toast((e && e.message) || '즐겨찾기에 실패했습니다.', 'err'); }
 }
 
@@ -128,14 +121,15 @@ function anaAssetMenu(it, anchor) {
   } else if (it.modelId) {
     items.push({ icon: 'model', label: '데이터 모델 보기', run: () => go('modeling', it.modelId) });
   }
-  items.push({ icon: 'trash', label: '삭제', danger: true, run: async () => {
-    if (!window.confirm(`「${it.name}」 을 삭제할까요? 데이터는 지워지지 않습니다.`)) return;
-    try {
-      await api(`/analytics/assets/${it.kind}/${it.id}`, { method: 'DELETE' });
-      toast(`「${it.name}」 삭제됨`);
-      if (it.kind === 'dashboard') anaCloseTab(it.id);
-      ANA.data = null; anaLoad(true);
-    } catch (e) { toast((e && e.message) || '삭제에 실패했습니다.', 'err'); }
+  items.push({ icon: 'trash', label: '삭제', danger: true, run: () => {
+    confirmBox({ title: it.name, body: '대시보드를 삭제합니다. 데이터는 삭제되지 않습니다.', ok: '삭제', danger: true }, async () => {
+      try {
+        await api(`/analytics/assets/${it.kind}/${it.id}`, { method: 'DELETE' });
+        toast(`「${it.name}」 삭제됨`);
+        if (it.kind === 'dashboard') anaCloseTab(it.id);
+        ANA.data = null; anaLoad(true);
+      } catch (e) { toast((e && e.message) || '삭제에 실패했습니다.', 'err'); }
+    });
   } });
   anaMenuAt(anchor, items);
 }
@@ -147,7 +141,7 @@ function anaOpenAsset(it) {
   const d = ((ANA.data && ANA.data.dashboards) || []).find(x =>
     (x.models || []).some(m => m.id === it.modelId));
   if (d) { anaOpenTab(d.id); return; }
-  toast('이 분석이 올라간 대시보드가 없습니다.');
+  toast('연결된 대시보드가 없습니다.');
 }
 
 
@@ -160,7 +154,7 @@ function anaTabStrip() {
   /* 첫 탭은 목록이며 닫을 수 없다 — 돌아올 자리가 항상 있어야 한다.
      이름이 화면이 정한 고정 문구라 폭도 글자에 맞춘다(.tab-fit) — 뒤에 붙는
      대시보드 탭들과 달리 사용자 데이터가 아니어서 길이를 예측할 수 있다. */
-  const first = tabBtn({ label: '데이터 분석', icon: 'chart', on: S.anaTab === 'list',
+  const first = tabBtn({ label: '전체 대시보드', icon: 'chart', on: S.anaTab === 'list',
     onClick: () => { S.anaTab = 'list'; S.anaView = ''; render(); } });
   first.classList.add('tab-fit');
   strip.appendChild(first);
@@ -177,196 +171,157 @@ function anaTabStrip() {
 
 /* ── 목록 화면 ──────────────────────────────────────────────── */
 
-/* 카드에 소유자를 두지 않는다. 대시보드를 고를 때 쓰는 정보는
-   이름 · 어떤 데이터인지 · 언제 바뀌었는지, 이 셋이다. */
-/* 대시보드 카드 — 디자인 구조를 따른다.
-   머리(이름·요약·즐겨찾기·더보기) / 몸통(데이터 태그 · 시각 2행) / 발(상태 · 열기).
-   요약을 «차트 N» 으로 쓰지 않는 이유는 그 값이 대시보드마다 추가 요청을 부르기
-   때문이다 — 목록 하나 그리려고 N 번을 더 부르게 된다. 이미 받아 온 모델 수를 쓴다. */
-function anaCard(it) {
-  /* 칩은 연결된 데이터 목록에서 만든다. desc 는 그 이름을 이은 글인데, 없을 때는
-     «연결된 데이터 없음» 문구가 들어 있어 그 문구가 데이터 이름처럼 칩이 됐다. */
-  const tags = (it.models || []).map(m => m.name).filter(Boolean);
-  const hidden = Math.max(tags.length - 3, 0);
-  const nModel = (it.models || []).length;
-  const stale = !!it.needsRefresh;
+/* 대시보드 하나의 상태 — 연결된 데이터가 없으면 «최신» 이라고도 말하지 않는다 */
+const anaState = (it) => !(it.models || []).length ? ['', '연결된 데이터 없음']
+  : it.needsRefresh ? ['warn', '갱신 필요'] : ['ok', '최신 상태'];
+const anaStateHtml = (it) => { const [k, t] = anaState(it); return `<span class="dc-state ${k}"><i></i>${t}</span>`; };
+const anaDay = (v) => anaWhen(v).slice(5, 16) || '—';      // 카드에는 월-일 시:분만. 전체 시각은 title
+const anaNew = () => { buildReset(''); S.anaView = 'pick'; render(); };
+const ANA_ICON = '<span class="dc-i">' + ic('chart') + '</span>';
 
-  const c = el(`<div class="dc-card">
-    <div class="dc-card-h">
-      <div class="col f1" style="gap:2px;min-width:0">
-        <span class="dc-ct trunc">${esc(it.name)}</span>
-        <span class="dc-cs">${nModel ? `데이터 ${nModel}개` : '연결된 데이터 없음'}</span>
-      </div>
-      <div class="row" style="gap:2px;flex:none">
-        <button class="iconbtn ana-fav ${it.favorite ? 'on' : ''}" data-fav
-          title="${it.favorite ? '즐겨찾기 해제' : '즐겨찾기'}"
-          aria-pressed="${it.favorite ? 'true' : 'false'}">${ic14('star')}</button>
-        <button class="iconbtn" data-more title="더보기">${ic14('dots')}</button>
-      </div>
-    </div>
-    <div class="dc-card-b">
-      <div class="row g4" style="flex-wrap:wrap;min-height:20px">
-        ${tags.length   /* 없다는 말은 제목 아래 줄이 이미 한다 — 칩으로 한 번 더 쓰지 않는다 */
-          ? tags.slice(0, 3).map(t => `<span class="ana-tag">${esc(t)}</span>`).join('')
-            + (hidden ? `<span class="ana-tag more">+${hidden}</span>` : '')
-          : ''}
-      </div>
-      <div class="dc-kv">
-        <span>마지막 업데이트</span><span>${esc(anaWhen(it.dataUpdated) || '—')}</span>
-        <span>수정</span><span>${esc(anaWhen(it.changedAt) || '—')}</span>
-      </div>
-    </div>
-    <div class="dc-card-f">
-      <span class="dc-state ${stale ? 'warn' : 'ok'}">
-        <span class="dc-dot"></span>${stale ? '갱신 필요' : '최신 상태'}</span>
-      <button class="btn sm">열기</button>
-    </div>
-  </div>`);
-
-  /* 순서로 집지 않는다 — 버튼이 하나 늘거나 순서가 바뀌면 조용히 엉뚱한 것을
-     집게 된다. 실제로 즐겨찾기 자리에서 더보기가 열리는 식으로 어긋난다. */
-  const fav = $('[data-fav]', c), more = $('[data-more]', c), open = $('.btn', c);
-  c.onclick = () => anaOpenAsset(it);
-  open.onclick = (e) => { e.stopPropagation(); anaOpenAsset(it); };
-  fav.onclick = (e) => { e.stopPropagation(); anaToggleFav(it, fav); };
-  more.onclick = (e) => { e.stopPropagation(); anaAssetMenu(it, more); };
-  return c;
+/* 즐겨찾기 버튼 — 카드와 목록이 함께 쓴다 */
+function anaStar(it) {
+  const t = it.favorite ? '즐겨찾기 해제' : '즐겨찾기';
+  const b = el(`<button class="iconbtn ana-fav ${it.favorite ? 'on' : ''}" title="${t}" aria-label="${t}" aria-pressed="${!!it.favorite}">${ic('star')}</button>`);
+  b.onclick = (e) => { e.stopPropagation(); anaToggleFav(it); };
+  return b;
 }
-
-/* 「새 대시보드 만들기」 — 그리드의 마지막 칸. 카드가 하나뿐일 때 그 옆이
-   비어 보이던 자리를 다음 행동이 채운다. */
-function anaNewCard() {
-  const b = el(`<button class="dc-new">
-    ${ic14('plus')}
-    <span class="t1">새 대시보드 만들기</span>
-    <span class="t2">분석을 만들어 대시보드에 담습니다.</span></button>`);
-  b.onclick = () => { buildReset(''); S.anaView = 'pick'; render(); };
+function anaMore(it) {
+  const b = el(`<button class="iconbtn" title="더 보기" aria-label="더 보기" aria-haspopup="menu">${ic('dots')}</button>`);
+  b.onclick = (e) => { e.stopPropagation(); anaAssetMenu(it, b); };
   return b;
 }
 
-/* 분석 대상 데이터 — 카드가 아니라 표다.
-   마트는 «고르는 것» 이 아니라 «훑어보고 고르는 것» 이라, 설명을 나란히 읽을 수
-   있어야 한다. 카드로 늘어놓으면 설명이 잘리고 서로 비교되지 않는다.
+/* 카드에 소유자를 두지 않는다. 대시보드를 고를 때 쓰는 정보는
+   이름 · 어떤 데이터인지 · 언제 바뀌었는지, 이 셋이다. */
+function anaCard(it) {
+  const tags = (it.models || []).map(m => m.name).filter(Boolean);
+  const c = el(`<article class="dc-card">
+    <div class="dc-card-h">${ANA_ICON}<span class="f1" style="min-width:0"><b class="trunc" title="${esc(it.name)}">${esc(it.name)}</b>
+      <span>데이터 ${tags.length}개</span></span></div>
+    <div class="dc-tags">${tags.length ? tags.slice(0, 3).map(t => `<span>${esc(t)}</span>`).join('')
+      + (tags.length > 3 ? `<span title="${esc(tags.slice(3).join('\n'))}">+${tags.length - 3}</span>` : '') : '<span>연결된 데이터 없음</span>'}</div>
+    <p title="업데이트 ${esc(anaWhen(it.dataUpdated) || '—')}\n수정 ${esc(anaWhen(it.changedAt) || '—')}">업데이트 ${esc(anaDay(it.dataUpdated))} · 수정 ${esc(anaDay(it.changedAt))}</p>
+    <div class="dc-card-f">${anaStateHtml(it)}</div></article>`);
+  $('.dc-card-h', c).append(anaStar(it), anaMore(it));
+  $('.dc-card-f', c).appendChild(qBtn('열기', 'secondary', null, { size: 'sm' }));   // 누르면 카드의 클릭이 받는다
+  c.onclick = () => anaOpenAsset(it);
+  return c;
+}
+
+/* 「새 대시보드 만들기」 — 그리드의 마지막 칸 */
+function anaNewCard() {
+  const b = el(`<button class="dc-new">${ic('plus')}<b>새 대시보드 생성</b><span>분석을 생성해 대시보드에 추가합니다.</span></button>`);
+  b.onclick = anaNew;
+  return b;
+}
+
+/* 목록으로 보기 */
+function anaTable(items) {
+  const t = qTable([{ label: '대시보드' }, { label: '데이터', w: 260 }, { label: '상태', w: 150 }, { label: '업데이트', w: 130 },
+    { label: '즐겨찾기', w: 76 }, { w: 116 }], null, true);
+  t.classList.add('wc-table--clickable', 'dc-table');
+  items.forEach(it => {
+    const tr = el(`<tr><td><span class="dc-nm">${ANA_ICON}<b class="trunc">${esc(it.name)}</b></span></td>
+      <td class="mut">${esc((it.models || []).map(m => m.name).join(' · ') || '—')}</td><td>${anaStateHtml(it)}</td>
+      <td class="mut num" title="${esc(anaWhen(it.dataUpdated))}">${esc(anaDay(it.dataUpdated))}</td><td></td><td class="dc-acts"></td></tr>`);
+    tr.children[4].appendChild(anaStar(it));
+    tr.children[5].append(qBtn('열기', 'secondary', null, { size: 'sm' }), anaMore(it));
+    tr.onclick = () => anaOpenAsset(it);
+    qBody(t).appendChild(tr);
+  });
+  return t;
+}
+
+/* 분석 대상 데이터 — 훑어보고 고르는 것이라 설명을 나란히 읽을 수 있는 표로 둔다.
    행 수 대신 컬럼 수를 쓴다 — 행 수는 서버가 주지 않고(run.rows 가 null),
    따로 세려면 마트마다 질의를 돌려야 한다. */
 function anaMartTable(marts, used) {
-  const wrap = el(`<div class="dc-table">
-    <table><thead><tr>
-      <th style="width:300px">데이터명</th>
-      <th>설명</th>
-      <th class="num" style="width:96px">컬럼</th>
-      <th class="ctr" style="width:120px">사용 대시보드</th>
-      <th style="width:110px"></th>
-    </tr></thead><tbody></tbody></table></div>`);
-  const tb = $('tbody', wrap);
+  const t = qTable([{ label: '데이터', w: 280 }, { label: '설명' }, { label: '컬럼', w: 80, num: true }, { label: '사용 대시보드', w: 120 }, { w: 90 }], null, true);
+  t.classList.add('dc-table');
   marts.forEach(m => {
     const n = used[m.id] || 0;
-    const tr = el(`<tr>
-      <td class="vt">
-        <span class="dc-mname">${ic14('tbl')}${esc(m.name || m.id)}</span>
-        <span class="dc-mphys">${esc(m.phys || '')}</span>
-      </td>
-      <td class="vt desc">${esc((m.desc || '').split('\n')[0] || '설명이 없습니다.')}</td>
-      <td class="vt num">${m.cols == null ? '—' : m.cols}</td>
-      <td class="vt ctr">${n ? `${n}곳` : '—'}</td>
-      <td class="vt" style="text-align:right">
-        <button class="btn sm">분석</button></td>
-    </tr>`);
-    $('.btn', tr).onclick = () => {
+    const tr = el(`<tr><td><b class="trunc">${esc(m.name || m.id)}</b><span class="mono t12 mut trunc">${esc(m.phys || '')}</span></td>
+      <td class="mut">${esc((m.desc || '').split('\n')[0] || '설명이 없습니다.')}</td>
+      <td class="wc-table__num num">${m.cols == null ? '—' : m.cols}</td><td>${n ? `${n}곳` : '—'}</td><td class="dc-acts"></td></tr>`);
+    tr.lastChild.appendChild(qBtn('분석', 'secondary', () => {
       buildReset(m.id);
       if (typeof buildLoadColumns === 'function') buildLoadColumns(m.id);
       S.anaView = 'build'; render();
-    };
-    tb.appendChild(tr);
+    }, { size: 'sm' }));
+    qBody(t).appendChild(tr);
   });
-  return wrap;
+  return t;
 }
 
-function anaListView(host) {
-  const top = el(`<div class="ana-top inset row" style="align-items:flex-end">
-    <div class="f1">
-      <h1 class="tt">데이터 분석</h1>
-      <p class="td">DATA MART 로 지정된 데이터 모델을 골라 차트·지표·대시보드를 만듭니다.</p>
-    </div>
-    <button class="btn pri" id="anaNew">${ic14('plus')}새 분석</button>
-  </div>`);
-  host.appendChild(top);
-  $('#anaNew', top).onclick = () => { buildReset(''); S.anaView = 'pick'; render(); };
-
-  const scroll = el('<div class="ana-scroll"></div>');
-  const inner = el('<div class="ana-inner"></div>');
-  scroll.appendChild(inner); host.appendChild(scroll);
-
-  if (ANA.error) {
-    const box = el(`<div class="ana-empty">${esc(ANA.error)}<br>
-      잠시 후 다시 시도해 주세요.<br>
-      <button class="btn" style="margin-top:12px">다시 시도</button></div>`);
-    $('button', box).onclick = () => { ANA.error = null; anaLoad(true); render(); };
-    inner.appendChild(box);
+const anaMarts = (main) => {
+  const marts = ANA.marts;
+  const body = qHead(main, { title: '분석 대상 데이터', badge: marts ? `<span class="q-cnt">${marts.length}</span>` : '', });
+  if (!marts) { body.appendChild(el('<div class="ana-empty">불러오는 중…</div>')); return; }
+  if (!marts.length) {
+    body.appendChild(el(`<div class="ana-empty">분석에 사용할 수 있는 데이터가 없습니다.
+      데이터 모델 화면에서 최종 모델을 「DATA MART 로 지정」해 주세요.</div>`));
     return;
   }
-  if (!ANA.data) { inner.appendChild(el('<div class="ana-empty">불러오는 중…</div>')); return; }
+  const used = {};
+  ((ANA.data && ANA.data.dashboards) || []).forEach(d => (d.models || []).forEach(m => { used[m.id] = (used[m.id] || 0) + 1; }));
+  body.appendChild(anaMartTable(marts, used));
+};
 
-  /* ── 전체 대시보드 ── 검색은 이름만 본다. 대시보드가 몇 개 없을 때도 두는 이유는,
-     늘어난 뒤에 자리가 생기는 것보다 자리가 늘 같은 편이 찾기 쉽기 때문이다. */
-  const q = (S.anaQuery || '').trim().toLowerCase();
-  const all = (ANA.data.dashboards || []).slice()
+function anaListView(main) {
+  if (S.anaPart === 'mart') { anaMarts(main); return; }
+  const all = ((ANA.data && ANA.data.dashboards) || []).slice()
     .sort((a, b) => (b.favorite ? 1 : 0) - (a.favorite ? 1 : 0));
-  const hit = q ? all.filter(d => String(d.name).toLowerCase().includes(q)) : all;
+  const srch = el(`<div class="srch ana-srch">${ic('search')}<input class="inp" id="anaQ" aria-label="대시보드 이름 검색"
+    placeholder="대시보드 이름 검색" value="${esc(S.anaQuery)}"></div>`);
+  const body = qHead(main, { title: '전체 대시보드', badge: ANA.data ? `<span class="q-cnt">${all.length}</span>` : '',
+    actions: ANA.data ? [srch] : [] });
 
-  const s1 = el(`<div class="ana-sec">
-    <div class="dc-sec-h">
-      <span class="row" style="align-items:baseline">
-        <span class="t">전체 대시보드</span><span class="n">${all.length}</span></span>
-      <span class="dc-srch">${ic14('search', 'fnt')}
-        <input placeholder="대시보드 이름 검색" value="${esc(S.anaQuery || '')}"></span>
-    </div></div>`);
-  const g1 = el('<div class="ana-grid"></div>');
-  hit.forEach(it => g1.appendChild(anaCard(it)));
-  if (!q) g1.appendChild(anaNewCard());
-  if (q && !hit.length) {
-    g1.appendChild(el(`<div class="ana-empty" style="grid-column:1/-1">
-      「${esc(S.anaQuery)}」 와 맞는 대시보드가 없습니다. 검색어를 줄여 보세요.</div>`));
+  if (ANA.error) {
+    const box = el(`<div class="ana-empty">${esc(ANA.error)}<br>잠시 후 다시 시도해 주세요.<br><br></div>`);
+    box.appendChild(qBtn('다시 시도', 'secondary', () => { ANA.error = null; anaLoad(true); render(); }));
+    body.appendChild(box);
+    return;
   }
-  s1.appendChild(g1);
-  inner.appendChild(s1);
+  if (!ANA.data) { body.appendChild(el('<div class="ana-empty">불러오는 중…</div>')); return; }
 
-  const srch = $('.dc-srch input', s1);
-  srch.oninput = (e) => {
+  $('#anaQ', srch).oninput = (e) => {
     S.anaQuery = e.target.value;
     const at = e.target.selectionStart;
     render();
-    const again = $('.dc-srch input');
+    const again = $('#anaQ');
     if (again) { again.focus(); again.setSelectionRange(at, at); }
   };
 
-  /* ── 분석 대상 데이터 ── 이 화면의 일은 «분석 선택 → 데이터 선택» 의 첫 칸인데,
-     정작 고를 수 있는 데이터가 어디에도 없었다. 「새 분석」을 눌러야 알 수 있었다. */
-  anaLoadMarts();
-  const marts = ANA.marts || [];
-  const used = {};
-  (ANA.data.dashboards || []).forEach(d =>
-    (d.models || []).forEach(m => { used[m.id] = (used[m.id] || 0) + 1; }));
-
-  const s2 = el(`<div class="ana-sec">
-    <div class="dc-sec-h">
-      <span class="row" style="align-items:baseline">
-        <span class="t">분석 대상 데이터</span>
-        ${marts.length ? `<span class="n">${marts.length}</span>` : ''}</span>
-      <span class="t12 fnt">DATA MART 로 지정된 데이터 모델만 표시</span>
-    </div></div>`);
-  if (!ANA.marts) {
-    s2.appendChild(el('<div class="ana-empty">불러오는 중…</div>'));
-  } else if (!marts.length) {
-    s2.appendChild(el(`<div class="ana-empty">분석에 쓸 수 있는 데이터가 없습니다.
-      데이터 모델 화면에서 최종 모델을 「DATA MART 로 지정」해 주세요.</div>`));
-  } else {
-    s2.appendChild(anaMartTable(marts, used));
+  const IS = { '전체': () => true, '즐겨찾기': d => d.favorite, '갱신 필요': d => d.needsRefresh };
+  const q = S.anaQuery.trim().toLowerCase(), narrowed = q || S.anaF !== '전체';
+  const hit = all.filter(d => IS[S.anaF](d) && String(d.name).toLowerCase().includes(q));
+  const clear = () => { S.anaQuery = ''; S.anaF = '전체'; render(); };
+  const bar = el('<div class="row g8 ana-bar"></div>');
+  bar.appendChild(fChips('대시보드 필터', Object.keys(IS).map(k => [k, all.filter(IS[k]).length, k === '갱신 필요' ? 'warn' : '']),
+    S.anaF, k => { S.anaF = k; render(); }));
+  if (narrowed) {
+    const c = el('<span class="t12 mut sp">조회 <b class="num"></b>건</span>');
+    $('b', c).textContent = hit.length;
+    bar.append(c, qBtn('필터 초기화', 'ghost', clear, { size: 'sm' }));
   }
-  inner.appendChild(s2);
+  const seg = segCtl('보기 방식', [['card', ic('grid'), '카드 보기'], ['list', ic('menu'), '목록 보기']], S.anaMode, m => { S.anaMode = m; render(); });
+  if (!narrowed) seg.classList.add('sp');
+  bar.appendChild(seg);
+  body.appendChild(bar);
+
+  if (narrowed && !hit.length) {
+    const box = el('<div class="card ana-empty"><b>조건에 맞는 대시보드가 없습니다.</b><br>검색어 또는 필터를 변경해 주세요.<br><br></div>');
+    box.appendChild(qBtn('필터 초기화', 'secondary', clear));
+    body.appendChild(box);
+    return;
+  }
+  if (S.anaMode === 'list' && hit.length) { body.appendChild(anaTable(hit)); return; }
+  const g = el('<div class="ana-grid"></div>');
+  hit.forEach(it => g.appendChild(anaCard(it)));
+  if (!narrowed) g.appendChild(anaNewCard());
+  body.appendChild(g);
 }
-
-
 
 function anaEmbedUrl(dashId) {
   // standalone=2 — 엔진의 전역 네비게이션과 **대시보드 제목 헤더**를 걷어낸다.
@@ -387,31 +342,29 @@ function anaEmbedUrl(dashId) {
 function anaStaleTag(d) {
   if (!d.needsRefresh) return '';
   const which = (d.staleModels || []).join(', ');
-  return `<span class="ana-stale" title="${esc(which)} 의 원천이 더 최근에 적재됐습니다.
-가공 파이프라인을 실행하면 최신 값으로 바뀝니다.">${ic14('alert')}마트 데이터 갱신 필요</span>`;
+  return `<span class="ana-stale" title="${esc(which)} 의 원천이 이후에 적재되었습니다.
+가공 파이프라인을 실행하면 최신 값으로 변경됩니다.">${ic14('alert')}마트 데이터 갱신 필요</span>`;
 }
 
 function anaDetailView(host, d) {
   /* 이 대시보드가 어떤 DATA MART 를 보고 있는지. 눌러서 그 모델로 되돌아간다 —
      분석은 흐름의 끝이지만 막다른 길은 아니다. */
   const links = (d.models || []).map(m =>
-    `<a class="lnk" data-model="${esc(m.id)}" style="font-size:var(--fs-body)"
-      title="이 분석이 쓰는 데이터 모델을 봅니다">${esc(m.name)}</a>`)
+    `<a class="lnk" data-model="${esc(m.id)}"
+      title="사용 데이터 모델 보기">${esc(m.name)}</a>`)
     .join('<span style="color:var(--faint)">,</span> ');
   const when = anaWhen(d.dataUpdated);
 
-  const top = el(`<div class="ana-top row" style="align-items:center;padding:12px 24px">
-    <div class="f1 col g4" style="min-width:0">
-      <span class="trunc" style="font-size:var(--fs-page);font-weight:700;color:var(--ink);
-        letter-spacing:-0.5px">${esc(d.name)}</span>
-      <span class="row g6" style="flex-wrap:wrap;font-size:var(--fs-body);color:var(--muted)">
-        ${links ? grpTag('DATA MART') : ''}
+  const top = el(`<div class="ana-top row g8">
+    <div class="f1 col" style="min-width:0">
+      <h1 class="ana-ttl trunc">${esc(d.name)}</h1>
+      <span class="row g6 t12 mut" style="flex-wrap:wrap">
         ${links || '<span>연결된 데이터를 찾지 못했습니다.</span>'}
         ${when ? `<span>·</span><span>마지막 업데이트 ${esc(when)}</span>` : ''}
         ${anaStaleTag(d)}</span>
     </div>
-    <button class="btn sm" id="anaRefresh">${ic14('rot')}새로고침</button>
-    <button class="btn pri sm" id="anaEdit">${ic14('pen')}편집</button>
+    <button class="btn" id="anaRefresh">${ic14('rot')}새로고침</button>
+    <button class="btn pri" id="anaEdit">${ic14('pen')}편집</button>
   </div>`);
   host.appendChild(top);
   $$('[data-model]', top).forEach(a => a.onclick = () => go('modeling', a.dataset.model));
@@ -434,9 +387,8 @@ function anaDetailView(host, d) {
 /* ── 진입 ───────────────────────────────────────────────────── */
 
 function pageAnalytics() {
-  const page = el('<div class="page flush" style="display:flex;'
-    + 'flex-direction:column;min-height:0"></div>');
-  anaLoad(false);
+  const page = el('<div class="page flush q-shell"></div>');
+  anaLoad(false); anaLoadMarts();
 
   /* 지워진 대시보드의 탭은 정리한다 */
   if (ANA.data) {
@@ -444,23 +396,28 @@ function pageAnalytics() {
     if (S.anaTab !== 'list' && !anaDash(S.anaTab)) S.anaTab = 'list';
   }
 
-  /* .mod 은 좌측 패널과 본문을 나란히 두던 그릇이다. 패널이 없어져 본문 하나만
-     남지만, .mod-c 의 배경·경계가 이 안에 있을 때를 전제로 잡혀 있어 그릇은 둔다. */
-  const row = el('<div class="mod f1" style="min-height:0"></div>');
-  const body = el('<div class="mod-c f1" style="min-width:0;min-height:0"></div>');
-  body.appendChild(anaTabStrip());
+  const all = (ANA.data && ANA.data.dashboards) || [], fav = all.filter(d => d.favorite);
+  const home = S.anaTab === 'list' && !S.anaView;
+  const part = (id) => () => { S.anaTab = 'list'; S.anaView = ''; S.anaPart = id; render(); };
+  page.appendChild(svcNav({ label: '새 분석', go: anaNew }, [
+    ['대시보드', [
+      { label: '전체 대시보드', icon: 'chart', n: ANA.data ? all.length : null, on: home && S.anaPart === 'dash', go: part('dash') },
+      { label: '분석 대상 데이터', icon: 'tbl', n: ANA.marts ? ANA.marts.length : null, on: home && S.anaPart === 'mart', go: part('mart') }]],
+    ...(fav.length ? [['즐겨찾기', fav.map(d => ({ label: d.name, icon: 'star', on: S.anaTab === d.id && !S.anaView, go: () => anaOpenTab(d.id) }))]] : []),
+  ]));
+  const body = el('<div class="f1 col" style="min-width:0;min-height:0"></div>');
+  /* 열어 둔 대시보드가 있을 때만 탭 줄을 둔다 */
+  if (S.anaTabs.length && !S.anaView) body.appendChild(anaTabStrip());
+  page.appendChild(body);
 
-  const inner = el('<div class="f1 col" style="min-height:0"></div>');
-  if (S.anaView === 'pick') anaPickData(inner);          // b54.js
-  else if (S.anaView === 'build') anaBuild(inner);       // b54.js
-  else if (S.anaTab === 'list') anaListView(inner);
+  const d = S.anaTab !== 'list' && anaDash(S.anaTab);
+  if (S.anaView === 'build') anaBuild(body);              // b54.js
+  else if (!S.anaView && d) anaDetailView(body, d);
   else {
-    const d = anaDash(S.anaTab);
-    if (d) anaDetailView(inner, d); else anaListView(inner);
+    const main = el(`<main class="wc-shell__main cn-scroll" data-k="ana-${S.anaView || S.anaPart}"></main>`);
+    body.appendChild(main);
+    if (S.anaView) anaPickData(main); else anaListView(main);   // b54.js
   }
-  body.appendChild(inner);
-  row.appendChild(body);
-  page.appendChild(row);
   return page;
 }
 

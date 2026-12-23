@@ -1,33 +1,26 @@
 <!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="ds/tokens.css"><link rel="stylesheet" href="ds/components.css"><link rel="stylesheet" href="app.css"></head><body><meta charset="utf-8">
-<title>Data Mates — 데이터 플랫폼</title>
-<!-- 서체는 ds/tokens.css 가 @import 로 가져온다(Wanted Sans, jsDelivr).
-     app.css 보다 먼저 두어야 앱 토큰이 DS 토큰을 참조할 수 있다.
-     ds/components.css 는 DS 의 .wc-* 컴포넌트 층이다 — 데이터 품질 화면만 쓴다.
-     선택자가 앱 어휘(.btn · .card · .tbl)와 겹치지 않아 다른 화면에 영향이 없다. -->
-<link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
-<!-- 파비콘 — 로고 규정의 «앱 아이콘» 운용을 따른다: Blue 라운드 사각 + 단색(mono)
-     심볼 흰색. 컬러 심볼을 그대로 줄이면 16px 에서 돛 두 장이 한 덩어리로 뭉친다
-     ("16px 이하 — 돛 분리 생략"). -->
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%230088FF'/><g fill='%23fff'><path d='M30 10 L30 40 L11 40 Z' fill-opacity='0.42'/><path d='M34 4 L34 40 L56 40 Z' fill-opacity='0.72'/><path d='M4 44 H60 C56 55 46 60 32 60 C18 60 8 55 4 44 Z'/></g></svg>">
+<title>DATA MATES</title>
+<!-- 서체는 ds/tokens.css 가 @import 로 가져온다. app.css 보다 먼저 읽혀야 앱 토큰이
+     디자인 시스템 토큰을 참조할 수 있다. ds/components.css 는 .wc-* 부품 층이다. -->
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<!-- 탭 제목과 파비콘은 보고 있는 서비스를 따라 바뀐다(b01 markService). 여기 것은 홈 — 주황 돛단배. -->
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><path d='M30 10 L30 40 L11 40 Z' fill='%23FFB380'/><path d='M34 4 L34 40 L56 40 Z' fill='%23FF6C02'/><path d='M4 44 H60 C56 55 46 60 32 60 C18 60 8 55 4 44 Z' fill='%23222222'/></svg>">
 
-<!-- ── DATA MATES 심볼 (로고 규정 확정안 «돛단배» / mark-a) ──────────────
-     claude.ai/design 프로젝트 «DATA MATES 로고» 의 mark-a 를 그대로 옮겼다.
-     돛 두 장은 팔레트 고정색(Cyan #00C0E8 · Blue #0088FF)이고 선체만
-     currentColor 를 따른다 — 그래서 어두운 배경에서는 선체가 흰색으로 반전되고
-     돛 색은 유지된다(규정의 «다크 — 선체만 흰색으로 반전»).
-     아이콘 스프라이트(#i-*)와 달리 채움 도형이라 stroke 를 쓰지 않는다. -->
+<!-- DATA MATES 심볼(돛단배)과 서비스 아이콘 여섯. 서비스 아이콘은 채운 라운드 사각 + 흰 선이고
+     선 아이콘 스프라이트(#i-*)와 달리 색이 고정이다. -->
 <svg style="display:none" aria-hidden="true">
-<symbol id="dm-mark" viewBox="0 0 64 64">
-  <path d="M30 10 L30 40 L11 40 Z" fill="#00C0E8"></path>
-  <path d="M34 4 L34 40 L56 40 Z" fill="#0088FF"></path>
-  <path d="M4 44 H60 C56 55 46 60 32 60 C18 60 8 55 4 44 Z" fill="currentColor"></path>
-</symbol>
+<symbol id="dm-mark" viewBox="0 0 64 64"><path d="M30 10 L30 40 L11 40 Z" fill="#FFB380"/><path d="M34 4 L34 40 L56 40 Z" fill="#FF6C02"/><path d="M4 44 H60 C56 55 46 60 32 60 C18 60 8 55 4 44 Z" fill="#222222"/></symbol>
+<symbol id="svc-ingest" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#168DD9"/><g fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="30" cy="21" rx="11.5" ry="4.5"/><path d="M18.5 21v21c0 2.5 5.1 4.5 11.5 4.5M18.5 31.5c0 2.5 5.1 4.5 11.5 4.5M41.5 21v6.5M43.5 31l-5.5 8h8l-5.5 8"/></g></symbol>
+<symbol id="svc-modeling" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#7058DF"/><g fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M32.0 16.9L38.5 20.6L38.5 28.1L32.0 31.9L25.5 28.1L25.5 20.6zM32 24.4L32.0 31.9M32 24.4L38.5 20.6M32 24.4L25.5 20.6M25.5 28.1L32.0 31.9L32.0 39.4L25.5 43.1L19.0 39.4L19.0 31.9zM25.5 35.65L25.5 43.1M25.5 35.65L32.0 31.9M25.5 35.65L19.0 31.9M38.5 28.1L45.0 31.9L45.0 39.4L38.5 43.1L32.0 39.4L32.0 31.9zM38.5 35.65L38.5 43.1M38.5 35.65L45.0 31.9M38.5 35.65L32.0 31.9"/></g></symbol>
+<symbol id="svc-pipeline" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#FF7438"/><g fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><rect x="17" y="17" width="13" height="13" rx="3.5"/><rect x="34" y="34" width="13" height="13" rx="3.5"/><path d="M23.5 30v6.5a4 4 0 0 0 4 4H34"/></g></symbol>
+<symbol id="svc-quality" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#1DAE84"/><g fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M32 15.5l13 4.5v10.5c0 9-5.5 14.5-13 17.5-7.5-3-13-8.5-13-17.5V20z"/><path d="M26 31.5l4.5 4.5 8-8.5"/></g></symbol>
+<symbol id="svc-analytics" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#E95289"/><g fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><path d="M19 47v-6M27 47v-10M35 47v-7M43 47v-13M17.5 33l8.5-8.5 6 5 12.5-12.5M37.5 17h7v7"/></g></symbol>
+<symbol id="svc-metadata" viewBox="0 0 64 64"><rect width="64" height="64" rx="18" fill="#E7AA24"/><g fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="32" cy="20" r="4.2"/><circle cx="20.5" cy="44" r="4.2"/><circle cx="43.5" cy="44" r="4.2"/><path d="M32 24.2v7.8M20.5 39.8V36a4 4 0 0 1 4-4h15a4 4 0 0 1 4 4v3.8"/></g></symbol>
 </svg>
 
-
-
 <svg style="display:none" aria-hidden="true">
+<symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="10" y="3.5" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="16.5" y="3.5" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="3.5" y="10" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="10" y="10" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="16.5" y="10" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="3.5" y="16.5" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="10" y="16.5" width="4" height="4" rx="1" fill="currentColor" stroke="none"/><rect x="16.5" y="16.5" width="4" height="4" rx="1" fill="currentColor" stroke="none"/></symbol>
 <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.6 12 3.4l9 7.2V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"></path><path d="M9.5 21v-6.2h5V21"></path></symbol>
 <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 4.5h6a2 2 0 0 1 2 2V20a2 2 0 0 0-2-1.8H4z"></path><path d="M20 4.5h-6a2 2 0 0 0-2 2V20a2 2 0 0 1 2-1.8h6z"></path></symbol>
 <symbol id="i-model" viewBox="0 0 24 24"><rect x="2.5" y="3" width="7" height="5.5" rx="1.5"></rect><rect x="14.5" y="3" width="7" height="5.5" rx="1.5"></rect><rect x="8.5" y="15.5" width="7" height="5.5" rx="1.5"></rect><path d="M6 8.5v3.5h12V8.5M12 12v3.5"></path></symbol>
@@ -38,6 +31,8 @@
 <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6.2 9.6a5.8 5.8 0 0 1 11.6 0c0 4.4 1.9 5.4 1.9 5.4H4.3s1.9-1 1.9-5.4"></path><path d="M10.2 18.8a2 2 0 0 0 3.6 0"></path></symbol>
 <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.6 2.7 5.5 6 .9-4.35 4.2 1.03 6L12 17.4l-5.38 2.8 1.03-6L3.3 10l6-.9z"></path></symbol>
 <symbol id="i-chev" viewBox="0 0 24 24"><path d="m9 5.5 6.5 6.5L9 18.5"></path></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"></rect><path d="M5 15V6a2 2 0 0 1 2-2h9"></path></symbol>
+<symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4.5 12h15M13.5 6l6 6-6 6"></path></symbol>
 <symbol id="i-chevd" viewBox="0 0 24 24"><path d="m6 9.5 6 6 6-6"></path></symbol>
 <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 4v16h16"></path><path d="M8 16v-5M12.5 16V7.5M17 16v-3"></path></symbol>
 <symbol id="i-ext" viewBox="0 0 24 24"><path d="M14 4h6v6"></path><path d="m20 4-8.5 8.5"></path><path d="M18.5 14.5V19a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19V7A1.5 1.5 0 0 1 5 5.5h4.5"></path></symbol>

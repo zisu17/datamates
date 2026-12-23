@@ -24,7 +24,7 @@ function confirmBox({ title, body, ok, danger }, onOk) {
   const h = `<div class="modal-h"><span class="modal-t">${esc(title)}</span><button class="iconbtn sp" data-close>${ic('x')}</button></div>
     <div class="modal-b"><p style="margin:0;line-height:1.7;white-space:pre-line">${esc(body)}</p></div>
     <div class="modal-f"><button class="btn sp" data-close>취소</button>
-      <button class="btn ${danger ? 'pri' : 'pri'}" id="cbOk" ${danger ? 'style="background:var(--err);border-color:var(--err)"' : ''}>${esc(ok || '확인')}</button></div>`;
+      <button class="btn pri ${danger ? 'del' : ''}" id="cbOk">${esc(ok || '확인')}</button></div>`;
   const { m, close } = modal(h, { sm: true });
   $('#cbOk', m).onclick = () => { close(); onOk(); };
 }
