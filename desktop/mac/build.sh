@@ -28,7 +28,7 @@ R="$APP/Contents/Resources"
 mkdir -p "$APP/Contents/MacOS" "$R/app"
 clang -O2 -o "$APP/Contents/MacOS/datamates" desktop/mac/launcher.c
 cp desktop/mac/DataMates.icns "$R/"
-rsync -a --exclude __pycache__ datamates ui desktop "$R/app/"
+rsync -a --exclude __pycache__ --exclude /desktop/studio datamates ui desktop "$R/app/"
 mkdir -p "$R/app/examples" && rsync -a --exclude target --exclude logs --exclude dbt_packages examples/olist "$R/app/examples/"
 cp -R "$B/duckdb_ext" "$R/"
 # 실행에 쓰지 않는 것은 뺀다(설치 도구 · 시험 · 헤더 · Tk)

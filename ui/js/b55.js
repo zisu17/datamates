@@ -19,6 +19,10 @@
       const tab = id && S.pipeTab ? '?tab=' + encodeURIComponent(S.pipeTab) : '';
       return '/pipeline' + (id ? '/' + encodeURIComponent(id) : '') + tab;
     }
+    if (p === 'modeling' && S.mView === 'list') {
+      const id = window.studio.selected;
+      return '/modeling' + (id ? '/' + encodeURIComponent(id) : '') + '?view=list';
+    }
     if (p === 'modeling') return '/modeling' + (S.sel ? '/' + encodeURIComponent(S.sel) : '');
     /* 품질은 화면이 일곱이라(대시보드·리포트·규칙·상세·등록·결과·오류 행) 어느
        화면인가를 주소가 함께 말해야 «이 규칙 좀 봐줘» 로 링크가 통한다.
@@ -49,6 +53,11 @@
     const tab = params.get('tab');
     const qv = params.get('v');       // 품질 화면 (dash · report · rules · detail · form · runs · errors)
 
+    if (page === 'modeling' && params.get('view') === 'list' && window.studio) {
+      window.studio.list(arg);
+      return;
+    }
+    if (S.mView === 'list') S.mView = 'graph';
     if (page === 'analytics') {
       S.anaView = ['pick', 'metrics', 'build'].includes(arg) ? arg : '';
       if (S.anaView === 'build' && !BUILD.spec.modelId) S.anaView = 'pick';

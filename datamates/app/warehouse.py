@@ -14,6 +14,7 @@ dbt(모델)와 ingest(수집)의 일이다. 수집은 cursor() 로 받은 커서
 from __future__ import annotations
 
 import threading
+from pathlib import Path
 from typing import Any
 
 from . import config
@@ -45,7 +46,7 @@ def _connect() -> Any:
 
 
 def _lit(v: Any) -> str:
-    return str(v).replace("'", "''")
+    return (v.as_posix() if isinstance(v, Path) else str(v)).replace("'", "''")
 
 
 def cursor() -> Any:
@@ -67,12 +68,14 @@ def _json_safe(v: Any) -> Any:
     return v
 
 
-def _fetch(sql: str, params: list[Any] | None = None) -> dict[str, Any]:
+def _fetch(sql: str, params: list[Any] | None = None, *, with_types: bool = False) -> dict[str, Any]:
     cur = cursor()
     try:
         cur.execute(sql, params or [])
         cols = [d[0] for d in cur.description or []]
-        return {"columns": cols, "rows": [[_json_safe(v) for v in r] for r in cur.fetchall()]}
+        types = [str(d[1]) for d in cur.description or []] if with_types else []
+        return {"columns": cols, "rows": [[_json_safe(v) for v in r] for r in cur.fetchall()],
+                **({"types": types} if with_types else {})}
     finally:
         cur.close()
 
@@ -92,7 +95,7 @@ def qualified(phys: str) -> str:
 def preview(phys: str, limit: int = 20) -> dict[str, Any]:
     """상위 N행. 컬럼 목록은 결과에서 그대로 가져온다."""
     try:
-        out = _fetch(f"select * from {qualified(phys)} limit ?", [int(limit)])
+        out = _fetch(f"select * from {qualified(phys)} limit ?", [int(limit)], with_types=True)
     except ApiError:
         raise
     except Exception as e:      # noqa: BLE001

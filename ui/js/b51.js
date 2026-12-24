@@ -7,6 +7,15 @@
 
 
   let HID = new Set(), FAV = new Set();
+  // 목록과 데이터 맵에서 같은 카탈로그 즐겨찾기를 쓴다.
+  window.catalogStars = {
+    ids: () => D.filter(d => FAV.has(d.id)).map(d => d.id),
+    toggle(id) {
+      if (!FAV.delete(id)) FAV.add(id);
+      save();
+      render();
+    },
+  };
   S.fdrOpen = {}; S.grpOpen = { SOURCE: true, 'DATA MODEL': true, 'DATA MART': true };
   S.showHidden = false; S.tgSel = [];
 
@@ -305,7 +314,7 @@
           node.addEventListener('dragend', () => { window.__tgDrag = null; node.classList.remove('dragging'); });
           node.oncontextmenu = (ev) => { ev.preventDefault(); popMenu(ev.clientX, ev.clientY, [
             { icon: 'move', label: '폴더 이동', run: () => moveItem(d) },
-            { icon: 'star', label: FAV.has(d.id) ? '즐겨찾기 해제' : '즐겨찾기', run: () => { FAV.has(d.id) ? FAV.delete(d.id) : FAV.add(d.id); save(); render(); } },
+            { icon: 'star', label: FAV.has(d.id) ? '즐겨찾기 해제' : '즐겨찾기', run: () => window.catalogStars.toggle(d.id) },
             '-',
             { icon: 'book', label: '카탈로그에서 보기', run: () => go('catalog', d.id) },
           ]); };

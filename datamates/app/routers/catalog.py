@@ -162,7 +162,7 @@ def catalog_columns(model_id: str) -> dict[str, Any]:
     return {"items": items, "total": len(items)}
 
 
-def _preview_rows(model_id: str, limit: int) -> dict[str, Any]:
+def _preview_rows(model_id: str, limit: int, *, include_total: bool = True) -> dict[str, Any]:
     """웨어하우스에서 상위 N행을 읽는다.
 
     dbt show 가 아니라 창고에 직접 붙는다(warehouse.py 주석의 측정 참고).
@@ -174,13 +174,14 @@ def _preview_rows(model_id: str, limit: int) -> dict[str, Any]:
     # 컬럼이 하나도 안 잡히면 카탈로그의 정의라도 보여준다(빈 테이블인 경우).
     if not out["columns"]:
         out["columns"] = [c[0] for c in e["cols"]]
-    out["totalRows"] = warehouse.count(e["phys"])
+    out["totalRows"] = warehouse.count(e["phys"]) if include_total else None
     return out
 
 
 @router.get("/catalog/{model_id}/preview")
-def catalog_preview(model_id: str, limit: int = Query(20, ge=1, le=200)) -> dict[str, Any]:
-    return _preview_rows(model_id, limit)
+def catalog_preview(model_id: str, limit: int = Query(20, ge=1, le=200),
+                    include_total: bool = True) -> dict[str, Any]:
+    return _preview_rows(model_id, limit, include_total=include_total)
 
 
 @router.get("/catalog/{model_id}/preview:export")

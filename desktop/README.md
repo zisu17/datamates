@@ -1,8 +1,35 @@
-# datamates 맥 앱
+# datamates 데스크톱
 
 Docker 없이 이 컴퓨터 한 대에서 전부 돈다. 서버·dbt·창고·예약이 모두 앱 안에 있다.
 
-## 만들기
+## macOS · Windows 공용 앱
+
+Tauri 2가 창, 트레이, 알림과 로컬 Python 엔진을 관리한다. 기존 macOS 앱과 같은 홈, 서비스 메뉴와 편집 화면을 사용한다. 데이터 모델의 목록 보기와 통합 검색은 React와 TypeScript로 구현했다.
+
+### 빌드
+
+Node.js 22.12 이상, npm, Rust stable, uv를 설치한다. macOS에는 Xcode 명령줄 도구가 필요하다. Windows x64에는 Visual Studio의 C++ 데스크톱 빌드 도구, Windows SDK, WebView2가 필요하다. [Tauri 개발 환경 준비](https://v2.tauri.app/start/prerequisites/)를 참고한다. 각 운영체제에서 저장소 루트로 이동한 뒤 아래 명령을 실행한다.
+
+```sh
+uv run --no-project --python 3.12 desktop/studio/build.py
+```
+
+- macOS 14.4 이상에서 사용할 로컬 서명 앱은 `.build/studio/datamates.app`에 생성된다. 이전 앱은 그대로 남는다.
+- Windows x64의 NSIS 설치 파일은 `desktop/studio/src-tauri/target/release/bundle/nsis/`에 생성된다. `CARGO_TARGET_DIR`을 설정했다면 해당 디렉터리 아래의 `release/bundle/nsis/`를 확인한다.
+- 기본 데이터 폴더는 macOS에서 `~/Library/Application Support/DataMates`, Windows에서 `%LOCALAPPDATA%\DataMates`다. `DATAMATES_HOME`으로 테스트 폴더를 별도로 지정할 수 있다. 같은 폴더는 한 번에 한 앱만 연다. 버전을 바꾸거나 다시 빌드하기 전에 트레이 메뉴에서 종료한다.
+
+### 사용법
+
+- 홈에서 서비스 아이콘을 선택한다. 서비스 화면에서 왼쪽의 돛단배를 누르면 홈으로 돌아간다. 환경 설정에서 데이터셋을 선택한다.
+- 데이터 모델을 열면 데이터 맵이 먼저 보인다. 위쪽 ‘목록 보기’를 누르면 선택한 테이블이 목록에서 열린다. ‘데이터 맵 보기’를 누르면 현재 테이블이 맵에 표시된다. 즐겨찾기는 기존 카탈로그와 공유한다.
+- ⌘K 또는 Ctrl+K로 메뉴, 테이블, 지표와 파이프라인을 찾는다. 테이블 목록에서 미리보기, 컬럼, 모델 SQL을 확인한다. 원천 테이블은 전체 행 수를 세지 않는다. 검색과 정렬은 조회한 행에만 적용되고 복사는 열 이름이 포함된 탭 구분 형식이다.
+- 창을 닫아도 예약 실행은 계속된다. macOS 메뉴 막대나 Windows 트레이에서 다시 열거나 종료하고, 예약을 일시 정지하거나 재개한다.
+
+### 개발과 검증
+
+`desktop/studio`에서 `npm ci`, `npm test`, `npm run build`를 실행한다. 저장소 루트에서 테스트 폴더를 `DATAMATES_HOME`으로 지정하고 `.build/python/bin/python3.12 -m desktop.engine`을 실행한다. Windows에서는 `.build\python\python.exe`를 쓴다. 출력된 포트의 `http://127.0.0.1:<포트>/studio/`에서 확인한다. `npm run dev`는 파일이 바뀔 때 목록과 검색 모듈을 다시 빌드한다. 브라우저를 새로고침하면 반영된다. 엔진 표준 입력에 `stop`을 보내 종료한다.
+
+## 이전 macOS 앱 빌드
 
 ```bash
 sh desktop/mac/build.sh
@@ -11,7 +38,7 @@ sh desktop/mac/build.sh
 결과는 `.build/datamates.app` 이다. 응용 프로그램 폴더로 옮겨 쓴다. 필요한 것은 `uv` 와 Xcode 명령줄 도구뿐이다.
 앱이 켜져 있을 때 설치된 앱을 덮어쓰지 않는다 — 돌고 있는 앱이 꺼진다.
 
-## 쓰기
+## 이전 macOS 앱 사용법
 
 - 서비스는 왼쪽 아이콘 줄에서 옮긴다. 돛단배를 누르면 첫 화면이다. 환경 설정은 아이콘 줄 맨 아래의 톱니바퀴(첫 화면은 오른쪽 위)나 `datamates → 설정…`(⌘,)이다.
 - 데이터셋도 환경 설정에서 고른다. 첫 화면의 데이터셋 이름을 눌러도 열린다. 지금 보는 데이터셋의 이름은 첫 화면의 로고 아래와 서비스 이름 아래에 나온다.

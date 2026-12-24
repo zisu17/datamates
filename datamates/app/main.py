@@ -161,5 +161,11 @@ class _FreshStatic(StaticFiles):
         return resp
 
 
+studio = PROJECT_DIR / "desktop" / "studio" / "dist"
+if studio.is_dir() and UI_DIR.is_dir():
+    # 두 데스크톱 앱이 홈과 서비스 UI를 공유한다. 목록과 검색 모듈만 추가로 제공한다.
+    app.mount("/studio/assets", _FreshStatic(directory=studio), name="studio-assets")
+    app.mount("/studio", _FreshStatic(directory=UI_DIR, html=True), name="studio")
+
 if UI_DIR.is_dir():
     app.mount("/", _FreshStatic(directory=UI_DIR, html=True), name="ui")

@@ -12,6 +12,7 @@ function modelDeps(id) {
 /* ────────────────── 데이터 모델링 ────────────────── */
 pageModeling = function () {
 
+  if (window.studio && S.mView === 'list') return el('<div class="page flush" id="tableExplorer"></div>');
   if (S.mView === 'def') {
     S.dockTab = S.mTab === 'SQL' ? 'sql' : S.mTab === '품질 규칙' ? 'quality' : 'info';
     S.dockMin = false;
@@ -71,6 +72,9 @@ pageModeling = function () {
 
   const acts = $('.sp', top);
   const add = (id, label, kind, go, opt) => { const x = qBtn(label, kind, go, opt); x.id = id; acts.appendChild(x); return x; };
+  if (window.studio) {
+    add('showTables', '목록 보기', 'secondary', () => window.studio.list(S.sel), { icon: 'table' });
+  }
   if (canEdit) {
     add('mNew', '새 모델', 'secondary', openNewModel, { icon: 'plus' });
   }

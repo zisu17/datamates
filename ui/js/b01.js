@@ -35,6 +35,7 @@ function go(page, arg) {
 
   const r = R();
   if (!r.menus.includes(page)) { toast('이 역할에서는 사용할 수 없는 화면입니다.', 'warn'); return; }
+  if (S.mView === 'list' && (page !== 'modeling' || arg)) S.mView = 'graph';
   if (S.page === 'analytics' && page !== 'analytics') S.anaView = '';
   S.page = page;
   if (page === 'pipeline') S.pipe = arg || null;
@@ -73,6 +74,8 @@ function render() {
   app.appendChild(shell);
   if (S.page === 'modeling') afterModelingRender();
   fixTerms(app);          // 화면 용어 통일(데이터 모델링→데이터 모델 등)은 항상 마지막 DOM 에
+
+  window.studio?.attach($('#tableExplorer', app));
 
   // 파이프라인 목록의 고정폭을 카탈로그와 같은 값으로
   if (S.page === 'pipeline') {
