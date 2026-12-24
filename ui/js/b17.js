@@ -18,7 +18,7 @@ pageModeling = function () {
     if (S.dockTab !== 'info' && (S.dockH || 0) < 340) S.dockH = dockDefH();
   }
   S.mView = 'graph';
-  if (!META.graph) metaLoad();            // 모델 설명과 지표는 메타데이터 관리의 것을 보여 준다
+  if (!META.graph) metaLoad();            // 모델 설명과 지표는 데이터 시맨틱의 것을 보여 준다
 
   seedCanvas();
   if (!S.laidOut) { autoLayout(); S.laidOut = true; }

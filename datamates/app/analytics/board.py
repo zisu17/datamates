@@ -11,13 +11,18 @@ from .. import store
 _TABLE = {"dashboard": "ana_dashboard", "chart": "ana_chart"}
 
 
+def _model_ids(row) -> list[str]:
+    spec = json.loads(row["spec"])
+    return (spec.get("modelIds") if spec.get("semantic") else None) or [row["model_id"]]
+
+
 def dashboards() -> list[dict[str, Any]]:
     with store.db() as conn:
         rows = conn.execute("SELECT * FROM ana_dashboard ORDER BY updated_at DESC").fetchall()
         used: dict[int, list[str]] = {}
-        for r in conn.execute("SELECT i.dashboard_id d, c.model_id m FROM ana_item i "
+        for r in conn.execute("SELECT i.dashboard_id d, c.model_id, c.spec FROM ana_item i "
                               "JOIN ana_chart c ON c.id = i.chart_id ORDER BY i.pos"):
-            used.setdefault(r["d"], []).append(r["m"])
+            used.setdefault(r["d"], []).extend(_model_ids(r))
     return [{**r, "modelIds": used.get(r["id"], [])} for r in rows]
 
 
@@ -28,7 +33,7 @@ def dashboard(dash_id: int) -> dict[str, Any] | None:
 
 def charts() -> list[dict[str, Any]]:
     with store.db() as conn:
-        return conn.execute("SELECT * FROM ana_chart ORDER BY updated_at DESC").fetchall()
+        return [{**r, "modelIds": _model_ids(r)} for r in conn.execute("SELECT * FROM ana_chart ORDER BY updated_at DESC")]
 
 
 def items(dash_id: int) -> list[dict[str, Any]]:

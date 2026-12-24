@@ -153,6 +153,9 @@ def _where(spec: dict[str, Any], types: dict[str, str]) -> tuple[str, list[Any]]
 
 def run(spec: dict[str, Any]) -> dict[str, Any]:
     """스펙을 계산한다 → {columns, headers, rows, rowCount, viz, dims}."""
+    if spec.get("semantic") is True:
+        from .semantic import run as semantic_run
+        return semantic_run(spec)
     viz, e = validate(spec)
     cols = columns(e["id"])
     labels, types = {c["name"]: c["label"] for c in cols}, {c["name"]: c["type"] for c in cols}

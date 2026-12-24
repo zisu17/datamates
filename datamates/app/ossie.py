@@ -1,4 +1,4 @@
-"""지표 정의 파일(Ossie yaml) 편집 — 메타데이터 관리 화면이 지표와 테이블 설명을 «초안» 으로 쓴다.
+"""지표 정의 파일(Ossie yaml) 편집 — 데이터 시맨틱 화면이 지표와 테이블 설명을 «초안» 으로 쓴다.
 
 파일은 둘이다(config.SEMANTIC_DIR).
   <이름>.ossie.yaml            고치는 중인 정의. 화면에서 저장하면 여기에 초안으로 적힌다.
@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import textwrap
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -73,19 +74,24 @@ def _view(dataset: str, m: dict[str, Any]) -> dict[str, Any]:
 
 # ---------------------------------------------------------------- 읽기
 
-def state() -> dict[str, Any]:
-    """고치는 중인 정의와, 승인된 정의와의 차이."""
-    p = path()
-    if not p:
-        return {"configured": False}
-    doc = YAML(typ="safe").load(p.read_text(encoding="utf-8"))
-    local = {}
+def _metrics(doc: dict) -> dict:
+    metrics = {}
     for ds in doc.get("datasets") or []:
         for m in ds.get("metrics") or []:
-            v = _view(ds["name"], m)
-            local[v["ref"]] = v
-    g = graphcheck.explore()
-    published = {m["ref"]: m for d in g["datasets"] for m in d["metrics"]}
+            view = _view(ds["name"], m)
+            metrics[view["ref"]] = view
+    return metrics
+
+
+def state() -> dict[str, Any]:
+    """고치는 중인 정의와 승인본을 직접 비교한다. 물리 계보를 다시 계산할 필요가 없다."""
+    p = path()
+    pub = published_path()
+    if not p or not pub:
+        return {"configured": False}
+    doc = YAML(typ="safe").load(p.read_text(encoding="utf-8"))
+    approved = graphcheck.load(pub)
+    local, published = _metrics(doc), _metrics(approved)
     keys = ("expression", "description", "datatype", "status", "synonyms")
     changes = []
     for ref, m in local.items():
@@ -94,14 +100,14 @@ def state() -> dict[str, Any]:
             changes.append({**m, "change": "new" if old is None else "changed"})
     changes += [{**{k: old.get(k) for k in ("dataset", "name", "ref", "description", "status")},
                  "change": "removed"} for ref, old in published.items() if ref not in local]
-    described = {d["name"]: d["description"] for d in g["datasets"]}
+    described = {d["name"]: d.get("description") or "" for d in approved.get("datasets") or []}
     changes += [{"kind": "dataset", "dataset": ds["name"], "name": ds["name"], "ref": ds["name"],
                  "description": ds.get("description") or "", "change": "changed"}
                 for ds in doc.get("datasets") or []
                 if ds["name"] in described and (ds.get("description") or "") != described[ds["name"]]]
     return {"configured": True, "file": p.name,
             "revision": graphcheck._ext(doc).get("revision"),
-            "publishedRevision": g.get("revision"), "graph": True,
+            "publishedRevision": graphcheck._ext(approved).get("revision"), "graph": True,
             "datasets": [ds["name"] for ds in doc.get("datasets") or []],
             "metrics": local, "changes": changes}
 
@@ -152,7 +158,8 @@ def _ext_data(item: CommentedMap) -> CommentedMap:
 def _bump(lines: list[str]) -> None:
     """정의 번호를 게시본보다 하나 크게 한다. 이미 크면 그대로(한 번 고칠 때마다 오르지 않게)."""
     try:
-        published = graphcheck.explore().get("revision") if graphcheck.configured() else None
+        pub = published_path()
+        published = graphcheck._ext(graphcheck.load(pub)).get("revision") if pub else None
     except ApiError:
         published = None
     stop = next((i for i, l in enumerate(lines) if l.rstrip() == "datasets:"), len(lines))
@@ -297,6 +304,46 @@ def preview_metric(dataset: str, name: str, body: dict[str, Any]) -> dict[str, A
         return graphcheck.preview(f"{dataset}.{name}", body.get("by") or None, str(copy))
 
 
+def _snapshot(doc: dict) -> dict:
+    datasets = {ds["name"]: {"description": ds.get("description") or ""} for ds in doc.get("datasets") or []}
+    return {**datasets, **_metrics(doc)}
+
+
+def history() -> list[dict]:
+    """현재 카탈로그와 정의 파일에 속한 승인 이력만 읽는다."""
+    p = _file()
+    with _LOCK:
+        folder = p.parent / "history" / p.name
+        return [json.loads(f.read_text(encoding="utf-8")) for f in sorted(folder.glob("*.json"), reverse=True)]
+
+
+def _publish(p: Path, pub: Path) -> None:
+    old, new = graphcheck.load(pub), YAML(typ="safe").load(p.read_text(encoding="utf-8"))
+    a, b = _snapshot(old), _snapshot(new)
+    changes = [{"ref": ref, "before": a.get(ref), "after": b.get(ref)}
+               for ref in sorted(a.keys() | b.keys()) if a.get(ref) != b.get(ref)]
+    stamp = datetime.now(timezone.utc)
+    entry = {"at": stamp.isoformat(), "revision": graphcheck._ext(new).get("revision"),
+             "previous": graphcheck._ext(old).get("revision"), "changes": changes}
+    folder = p.parent / "history" / p.name
+    folder.mkdir(parents=True, exist_ok=True)
+    record = folder / stamp.strftime("%Y%m%dT%H%M%S%f.json")
+    # 승인본을 읽는 쪽에는 항상 완전한 파일만 보인다.
+    with tempfile.TemporaryDirectory(dir=pub.parent) as tmp:
+        staged = Path(tmp) / p.name
+        shutil.copyfile(p, staged)
+        if changes:
+            pending = Path(tmp) / "entry.json"
+            pending.write_text(json.dumps(entry, ensure_ascii=False), encoding="utf-8")
+            pending.replace(record)
+        try:
+            staged.replace(pub)
+        except OSError:
+            if changes:
+                record.unlink(missing_ok=True)
+            raise
+
+
 def approve() -> dict[str, Any]:
     """초안을 모두 승인한다 — 초안 지표의 상태를 바꾸고, 고치는 중인 파일을 승인된 정의로 삼는다."""
     p = _file()
@@ -309,8 +356,13 @@ def approve() -> dict[str, Any]:
                 for i in range(start, end):
                     lines[i] = re.sub(r"^(\s+status: )draft\s*$", r"\1approved", lines[i])
         if lines != before.splitlines():
+            _bump(lines)
             _write(p, lines, before)
-        shutil.copy2(p, pub)
+        try:
+            _publish(p, pub)
+        except Exception:
+            p.write_text(before, encoding="utf-8")
+            raise
     return state()
 
 

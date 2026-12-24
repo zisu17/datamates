@@ -1,18 +1,3 @@
-/* ── b54 — 데이터 분석: 데이터 선택 · 분석/시각화 ──
-   ============================================================
-   정보 구조의 2·3단계다.
-
-       분석 선택(b53) →  **데이터 선택**  →  **분석/시각화**
-
-   데이터 선택을 앞에 두는 이유는 하나다 — 플랫폼에서 만든 데이터가 분석으로
-   이어진다는 흐름이 보여야 한다. 「새 분석」이 곧바로 차트 편집기를 열면
-   분석 기능이 데이터 플랫폼과 무관한 별개 도구처럼 느껨진다.
-
-   분석 엔진의 편집 화면을 복제하지 않는다. 옵션은 수백 개지만 사용자가
-   이해해야 하는 것은 다섯 가지다 — 데이터 · 시각화 · 차원 · 측정값 · 조건.
-   그 이상을 화면에 두지 않는다. 화면은 엔진의 어휘를 모르고, 번역은
-   서버(analytics/query.py)가 한다.
-   ============================================================ */
 'use strict';
 
 const BUILD = {
@@ -80,31 +65,94 @@ async function buildRun() {
   } finally { BUILD.running = false; render(); }
 }
 
-/* ── 화면 2 — 데이터 선택 ───────────────────────────────────── */
+const newAnalysisPicker = () => ({ source: 'mart', metrics: [], query: '' });
+let analysisPicker = newAnalysisPicker();
+
+function anaBack(view) {
+  const target = view === 'metadata' ? '/metadata' : '/analytics' + (view ? '/' + view : '');
+  if (history.state?.from === target) {
+    history.back();
+    return;
+  }
+  if (view === 'metadata') go('metadata');
+  else { S.anaView = view; go('analytics'); }
+}
+
+function pickMetrics(p, tools, start) {
+  const g = analysisGraph(p);
+  if (!g) return;
+  const approved = approvedMetrics(g);
+  if (!approved.length) {
+    p.appendChild(el('<div class="ana-empty">승인된 지표가 없습니다. 데이터 시맨틱에서 지표를 승인해 주세요.</div>'));
+    return;
+  }
+  const search = el(`<div class="srch">${ic('search')}<input class="inp" type="search" aria-label="지표 검색"
+    placeholder="지표 이름 또는 ID 검색" value="${esc(analysisPicker.query)}"></div>`);
+  const count = el('<span class="t12 mut" role="status"></span>');
+  const grid = el('<div class="ana-opts metric-options"></div>');
+  const empty = el('<div class="ana-empty">검색 결과가 없습니다.</div>');
+  tools.append(search, count);
+  p.append(grid, empty);
+  const selected = analysisPicker.metrics;
+  const sync = () => {
+    count.textContent = selected.length + ' / 4 선택';
+    start.disabled = !selected.length;
+    for (const b of grid.children) {
+      const on = selected.includes(b.dataset.metric);
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-pressed', String(on));
+      b.disabled = !on && selected.length >= 4;
+    }
+  };
+  const draw = () => {
+    const q = analysisPicker.query.trim().toLowerCase();
+    grid.replaceChildren();
+    for (const m of approved) {
+      const name = metaName(m).title;
+      if (q && !(name + ' ' + m.ref).toLowerCase().includes(q)) continue;
+      const b = el(`<button class="ana-opt" data-metric="${esc(m.ref)}" title="${esc(m.description || m.ref)}">
+        ${ANA_ICON}<span class="f1"><b class="trunc">${esc(name)}</b><span class="trunc">${esc(m.ref)}</span></span></button>`);
+      b.onclick = () => {
+        const i = selected.indexOf(m.ref);
+        if (i >= 0) selected.splice(i, 1);
+        else if (selected.length < 4) selected.push(m.ref);
+        sync();
+      };
+      grid.appendChild(b);
+    }
+    empty.hidden = !!grid.childElementCount;
+    sync();
+  };
+  $('input', search).oninput = e => { analysisPicker.query = e.target.value; draw(); };
+  draw();
+}
 
 function anaPickData(p) {
-  buildLoadOptions();
-
-  const go1 = qBtn('분석 시작', 'primary', () => { S.anaView = 'build'; render(); });
-  go1.id = 'pkGo';
-  go1.disabled = !BUILD.spec.modelId;
-  p = qHead(p, { title: '새 분석', sub: '분석할 DATA MART 를 선택하세요.', actions: [go1],
-    crumbs: [{ label: '전체 대시보드', go: () => { S.anaView = ''; render(); } }, { label: '새 분석' }] });
-
+  const byMetrics = analysisPicker.source === 'metrics';
+  const start = qBtn('분석 시작', 'primary', () => {
+    if (byMetrics) startMetricAnalysis(analysisPicker.metrics, []);
+    else { BUILD.fromPicker = true; S.anaView = 'build'; render(); }
+  });
+  start.id = 'pkGo';
+  start.disabled = byMetrics || !BUILD.spec.modelId;
+  const label = anaDash(S.anaTab)?.name || (S.anaPart === 'mart' ? '분석 대상 데이터' : '전체 대시보드');
+  p = qHead(p, { title: '새 분석', sub: byMetrics ? '승인된 지표를 최대 4개까지 선택하세요.' : '분석할 DATA MART를 선택하세요.',
+    actions: [start], crumbs: [{ label, go: () => anaBack('') }, { label: '새 분석' }] });
+  const tools = el('<div class="ana-source"></div>');
+  tools.appendChild(segCtl('분석 기준', [['mart', 'DATA MART'], ['metrics', '시맨틱 지표']], analysisPicker.source,
+    key => { analysisPicker.source = key; render(); }));
+  p.appendChild(tools);
+  if (byMetrics) return pickMetrics(p, tools, start);
+  if (!BUILD.error) buildLoadOptions();
   if (!BUILD.opts) {
     p.appendChild(el(`<div class="ana-empty">${BUILD.error ? esc(BUILD.error) : '불러오는 중…'}</div>`));
     return;
   }
-
-  /* 고를 수 있는 것은 DATA MART 뿐이다 (서버 /analytics/build/options 가 이미
-     걸러 준다). SOURCE 나 중간 DATA MODEL 을 여기서 고를 수 있게 두면 분석마다
-     가공 단계가 달라져 같은 지표가 화면마다 다른 값이 된다. 무엇을 분석에
-     내보낼지는 데이터 모델 화면의 «DATA MART 지정» 한 번으로 정한다. */
   const models = (BUILD.opts.models || []).filter(m => m.group === 'DATA MART');
   if (!models.length) {
     const empty = el(`<div class="ana-empty" style="line-height:1.8">
       DATA MART 가 없습니다.<br>
-      분석에는 <b>DATA MART 로 지정된 데이터 모델</b>만 사용할 수 있습니다.<br>
+      시맨틱 지표를 선택하거나 DATA MART를 지정해 주세요.<br>
       데이터 모델 화면에서 최종 모델을 선택해 「DATA MART 지정」을 클릭해 주세요.
       <div style="margin-top:14px"><button class="btn pri" id="pkToModel">
         ${ic14('model')}데이터 모델로 이동</button></div></div>`);
@@ -356,14 +404,14 @@ function bResult(host) {
 }
 
 function anaBuild(p) {
-  buildLoadOptions();
+  if (!BUILD.error) buildLoadOptions();
   const model = ((BUILD.opts && BUILD.opts.models) || [])
     .find(m => m.id === BUILD.spec.modelId);
 
   /* 상단 바 — 이름과 출처가 한 줄, 동작이 오른쪽. */
   const bar = el(`<div class="dcb-bar">
     <div class="row g12" style="min-width:0;align-items:center">
-      <button class="iconbtn" id="bBack" title="목록으로">${ic14('chevl')}</button>
+      <button class="iconbtn" id="bBack" title="이전 화면으로" aria-label="이전 화면으로">${ic14('chevl')}</button>
       <div class="col" style="gap:2px;min-width:0">
         <input class="dcb-name" id="bName" placeholder="분석 이름"
           value="${esc(BUILD.name || '')}">
@@ -387,6 +435,7 @@ function anaBuild(p) {
         ${ic14('save')}${BUILD.saving ? '저장 중…' : '저장'}</button>
     </div>
   </div>`);
+  $('#bBack', bar).onclick = () => { S.bPick = null; anaBack(BUILD.fromPicker ? 'pick' : ''); };
   p.appendChild(bar);
 
   const scroll = el('<div class="ana-scroll"></div>');
@@ -396,7 +445,6 @@ function anaBuild(p) {
   if (!BUILD.opts) {
     grid.appendChild(el(`<div class="ana-empty">${
       BUILD.error ? esc(BUILD.error) : '불러오는 중…'}</div>`));
-    $('#bBack', bar).onclick = () => { S.anaView = 'pick'; render(); };
     return;
   }
 
@@ -435,7 +483,6 @@ function anaBuild(p) {
   const sel = $('#bDash', bar), nd = $('#bNewDash', bar);
   sel.onchange = () => { nd.style.display = sel.value === '__new' ? '' : 'none'; };
   $('#bName', bar).oninput = (e) => { BUILD.name = e.target.value; };
-  $('#bBack', bar).onclick = () => { S.anaView = ''; S.bPick = null; render(); };
   $('#bRun', bar).onclick = buildRun;
   $('#bSave', bar).onclick = async () => {
     const name = (BUILD.name || '').trim();

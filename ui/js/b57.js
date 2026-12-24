@@ -1991,10 +1991,17 @@
      연결 확인의 매 건마다 render() 가 도니, 상자마다 무엇을 보고 있었는지(data-k)를
      적어 두고 렌더 뒤에 같은 것이 있으면 그 자리로 돌린다. */
   const _render = render;
+  let analysisScroll;
   render = function () {
     const pos = {};
     $$('.cn-scroll').forEach(b => { pos[b.dataset.k] = b.scrollTop; });
+    const editing = !!$('#metricBack, #bBack');
     _render();
+    if (!editing && $('#metricBack, #bBack')) analysisScroll = pos;
+    if (editing && !$('#metricBack, #bBack')) {
+      Object.assign(pos, analysisScroll);
+      analysisScroll = null;
+    }
     $$('.cn-scroll').forEach(b => { if (pos[b.dataset.k]) b.scrollTop = pos[b.dataset.k]; });
   };
 

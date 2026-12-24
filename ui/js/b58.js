@@ -1,16 +1,16 @@
-/* ── b58 — 메타데이터 관리: 지표와 모델 설명 ──
+/* ── b58 — 데이터 시맨틱: 지표와 모델 설명 ──
    역할은 이렇게 나눈다.
    - 모델(테이블)은 데이터맵에서 만들고 고친다. SQL·컬럼은 여기서 바꾸지 않는다.
    - 그 모델의 «뜻» — 설명과 지표 — 은 여기서만 적는다. 데이터맵은 보여 주기만 한다.
    정본은 앱 데이터 폴더의 지표 정의 파일(Ossie yaml)이다.
    - 승인된 정의를 읽는다(/semantic/graph). 지표 값과 SQL 은 t2s 가 정의대로 만든다 — LLM 을 쓰지 않는다.
-   - 저장하면 «초안» 이 된다(/semantic/local). 「승인 대기」의 「전체 승인」이 초안을 승인된 정의로 바꾼다.
+   - 저장하면 «초안» 이 된다(/semantic/local). 「초안」의 「전체 승인」이 초안을 승인된 정의로 바꾼다.
    - 정의에 없는 모델의 설명만 모델 파일(dbt)에 바로 저장한다(/models). */
 'use strict';
 
 const META = {
   graph: null, local: null, loading: false,
-  view: 'metric',     // metric 지표 · ds 모델 설명 · chg 승인 대기
+  view: 'metric',
   sel: null,          // 지표 ref. 승인 대기는 'local:' + ref, 모델은 'ds:' + 이름
   tab: 'list',        // 지표 보기 방식 list 목록 · graph 그래프
   query: '', model: '', status: '',   // 목록·그래프가 함께 쓰는 조건
@@ -30,13 +30,14 @@ async function metaLoad(refresh) {
   ]);
   META.graph = g; META.local = l; META.loading = false;
   /* 홈 카드는 지표 수를, 데이터맵은 모델 설명과 지표를 쓴다 */
-  if (['metadata', 'home', 'modeling'].includes(S.page)) render();
+  if (['metadata', 'home', 'modeling'].includes(S.page) ||
+      (S.page === 'analytics' && ['pick', 'metrics'].includes(S.anaView))) render();
 }
 const metaClear = () => Object.assign(META, { query: '', model: '', status: '', open: {}, more: {} });
 const metaAll = g => [...g.datasets.flatMap(d => d.metrics), ...(g.modelMetrics || [])];
 
 function metaReload(refresh) {
-  META.graph = META.local = META.prev = META.edit = null; META.sqls = {}; metaLoad(refresh); render();
+  META.graph = META.local = META.prev = META.edit = null; META.sqls = {}; semInvalidate(); metaLoad(refresh); render();
 }
 
 /* 화면 이름 — 설명의 첫 마디가 이름이면 그것을 쓴다. 「고유 고객 수. 조회 범위에서 …」 → 고유 고객 수
@@ -63,11 +64,11 @@ function metaGo(fn) {
 }
 
 /* 지표 하나로 — 데이터맵의 지표 이름도 부른다 */
-const metaPick = ref => { metaGo(() => { metaClear(); META.view = 'metric'; META.sel = ref; go('metadata'); }); metaReveal(); };
+const metaPick = ref => { metaGo(() => { semSelect(semMetricView(ref), ref); go('metadata'); }); metaReveal(); };
 /* 목록 ↔ 그래프 — 고른 지표와 조회한 값은 그대로. 그래프의 모델은 «보던 곳» 이라 목록의 조건으로 넘기지 않는다 */
 function metaTab(tab) {
   const st = META.prev;
-  metaGo(() => { if (META.tab === 'graph' && META.sel) META.model = ''; META.tab = tab; META.prev = st && !st.by ? st : null; });
+  metaGo(() => { if (META.tab === 'graph' && META.sel) META.model = ''; META.view = tab === 'graph' ? 'metric' : semMetricView(META.sel); META.tab = tab; META.prev = st && !st.by ? st : null; });
   metaReveal();
 }
 const metaReveal = () => { const x = $('.meta-item[aria-current]'); if (x) x.scrollIntoView({ block: 'center' }); };
@@ -85,7 +86,7 @@ function metaDesc(d) {
 function metaOpenDesc(d) {
   const ds = metaDs(d);
   metaGo(() => {
-    metaClear(); META.view = 'ds'; META.sel = 'ds:' + (ds ? ds.name : d.id);
+    semSelect('ds', 'ds:' + (ds ? ds.name : d.id));
     META.edit = { description: metaDesc(d).text, dirty: false };
     go('metadata');
   });
@@ -102,13 +103,8 @@ function pageMetadata() {
   /* 정의에는 이미 올라갔지만 상태가 초안인 지표도 승인을 기다리는 것이다 */
   const drafts = all.filter(m => m.status === 'draft' && !changes.some(c => c.ref === m.ref));
   const todo = changes.length + drafts.length;
-  const nav = ([id, icon, label, n]) => ({ label, icon, [id === 'chg' ? 'todo' : 'n']: n ? n.toLocaleString() : null, on: V === id,
-    go: () => metaGo(() => { metaClear(); META.view = id; META.sel = null; }) });
-
   const p = el('<div class="page flush q-shell"></div>');
-  p.appendChild(svcNav(local ? { label: '새 지표', go: metaNewModal } : null, [
-    ['정의', [nav(['metric', 'chart', '지표', all.length]), nav(['ds', 'cube', '모델 설명', models.length])]],
-    ['변경 관리', [nav(['chg', 'pen', '승인 대기', todo])]]]));
+  p.appendChild(semNav(g, local, all, todo));
   const main = el(`<main class="meta-main${V === 'metric' && META.tab === 'graph' ? ' graph' : ''}"></main>`);
   p.appendChild(main);
   const empty = (html, retry) => {
@@ -122,6 +118,7 @@ function pageMetadata() {
     return empty('지표 정의 파일 없음 — 앱 데이터 폴더의 semantic 폴더에 정의 파일(*.ossie.yaml)을 추가하세요.');
   }
 
+  if (V === 'history') { semHistory(main); return p; }
   if (V === 'chg' && !todo) return empty('승인 대기 항목이 없습니다.');
   metaWork(main, g, l, changes, drafts, models);
   return p;
@@ -143,9 +140,13 @@ function metaWork(main, g, l, changes, drafts, models) {
   const show = m => ({ ...m, key: m.ref }), q = META.query.trim().toLowerCase();
   const hit = x => (!META.status || x.status === META.status)
     && (!q || `${x.ref || x.name} ${x.description || ''} ${(x.synonyms || []).join(' ')}`.toLowerCase().includes(q));
-  const groups = (V === 'ds' ? [['데이터 모델', models.filter(x => x.d)], ['지표 전용 테이블', models.filter(x => !x.d)]]
+  const include = m => graph || !!m.derived === (V === 'derived');
+  const groups = (V === 'ds' ? [['시맨틱 데이터셋', models.filter(x => x.ds)], ['정의 미등록 모델', models.filter(x => !x.ds)]]
+    : V === 'dimension' ? g.datasets.map(d => [d.name, d.fields.map(f => ({ ...f, dataset: d.name,
+        ref: d.name + '.' + f.name, key: d.name + '.' + f.name, status: 'approved' }))])
+    : V === 'relation' ? [['관계', g.joins.map(j => ({ ...j, key: j.name, description: j.from + ' → ' + j.to }))]]
     : V === 'chg' ? [['변경 사항', changes.map(c => ({ ...c, key: 'local:' + c.ref }))], ['초안 지표', drafts.map(show)]]
-    : [...g.datasets.map(d => [d.name, d.metrics.map(show)]), ['공통', (g.modelMetrics || []).map(show)]]
+    : [...g.datasets.map(d => [d.name, d.metrics.filter(include).map(show)]), ['공통', (g.modelMetrics || []).filter(include).map(show)]]
       .filter(([name]) => !META.model || name === META.model)).map(([name, xs]) => [name, xs.filter(hit)]).filter(([, xs]) => xs.length);
   const items = groups.flatMap(([, xs]) => xs);
 
@@ -161,10 +162,19 @@ function metaWork(main, g, l, changes, drafts, models) {
   }
   const side = el('<section class="meta-side"></section>');
   side.appendChild(metaBar(g, V));
+  if (V === 'derived') {
+    side.appendChild(el('<p class="meta-how">집계 결과에 사칙연산을 적용한 지표입니다. 새 파생 지표에서 승인된 지표의 계산식을 조합할 수 있습니다.</p>'));
+  }
   if (V === 'chg') {
     const ok = qBtn('전체 승인', 'primary', () => confirmBox({ title: '전체 승인',
       body: `초안 ${changes.length + drafts.length}건을 승인합니다. 승인한 정의가 지표와 홈에 바로 반영됩니다.`, ok: '승인' }, async () => {
-      try { await api('/semantic/local/approve', { method: 'POST' }); toast('승인했습니다.'); metaReload(true); }
+      try {
+        await api('/semantic/local/approve', { method: 'POST' });
+        Object.entries(ANA.frames).forEach(([id, frame]) => {
+          if (!frame.src.includes('&edit=1')) anaDropFrame(id);
+        });
+        toast('승인했습니다.'); metaReload(true);
+      }
       catch (e) { fail(e); }
     }));
     ok.style.margin = '0 16px 12px';
@@ -174,6 +184,8 @@ function metaWork(main, g, l, changes, drafts, models) {
   const host = el(`<section class="meta-detail cn-scroll" data-k="${esc('meta-detail:' + META.sel)}"><div></div></section>`);
   const model = x && (x.key.startsWith('ds:') ? x : x.kind === 'dataset' && models.find(m => m.ds && m.ds.name === x.ref));
   if (!x) host.firstChild.appendChild(el('<div class="meta-empty">항목을 선택하세요.</div>'));
+  else if (V === 'dimension') host.firstChild.append(...semDimension(g, x));
+  else if (V === 'relation') host.firstChild.append(...semRelation(g, x));
   else host.firstChild.append(...(model ? metaModel(l, model) : META.edit ? metaEdit(x) : metaDetail(l, x)));
   main.append(side, host);
 }
@@ -182,8 +194,9 @@ function metaWork(main, g, l, changes, drafts, models) {
 function metaBar(g, V, at = META.model) {
   const opt = (v, label, cur) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(label)}</option>`;
   const again = `<button class="iconbtn sp" title="새로고침" aria-label="새로고침">${ic('rot')}</button>`, graph = META.tab === 'graph';
-  const find = `<div class="srch">${ic('search')}<input class="inp" id="metaQ" aria-label="검색" placeholder="${V === 'ds' ? '모델' : '지표'} 검색"></div>`;
-  const bar = el(`<div class="meta-bar">${V !== 'metric' ? find + again : `<div class="seg" role="tablist" aria-label="보기 방식">
+  const caption = { ds: '데이터셋', dimension: '차원', relation: '관계', chg: '초안' }[V] || '지표';
+  const find = `<div class="srch">${ic('search')}<input class="inp" id="metaQ" aria-label="검색" placeholder="${caption} 검색"></div>`;
+  const bar = el(`<div class="meta-bar">${!['metric', 'derived'].includes(V) ? find + again : `<div class="seg" role="tablist" aria-label="보기 방식">
       ${[['list', '목록'], ['graph', '그래프']].map(([k, t]) => `<button role="tab" data-tab="${k}" class="${META.tab === k ? 'on' : ''}" aria-selected="${META.tab === k}">${t}</button>`).join('')}</div>
     ${graph ? '' : again}${find}
     <select class="inp" data-k="model" aria-label="모델">${opt('', '모델 전체', at)}${g.datasets.filter(d => d.metrics.length || d.name === at)
@@ -212,7 +225,7 @@ function metaList(groups) {
     const sel = xs.find(x => x.key === META.sel);
     const open = META.open[name] ?? (!!sel || drawn < 200);
     const head = el(`<button class="meta-g" aria-expanded="${open}">${ic14('chev')}<span class="trunc">${esc(name)}</span>${
-      open ? '' : `<em>${{ metric: '지표 ', ds: '모델 ', chg: '' }[META.view]}${xs.length.toLocaleString()}${META.view === 'chg' ? '건' : '개'}</em>`}</button>`);
+      open ? '' : `<em>${{ metric: '지표 ', derived: '파생 지표 ', ds: '데이터셋 ', dimension: '차원 ', relation: '관계 ', chg: '' }[META.view]}${xs.length.toLocaleString()}${META.view === 'chg' ? '건' : '개'}</em>`}</button>`);
     head.onclick = () => { META.open[name] = !open; render(); };
     list.appendChild(head);
     if (!open) return;
@@ -220,7 +233,7 @@ function metaList(groups) {
     if (sel && !rows.includes(sel)) rows.unshift(sel);
     drawn += rows.length;
     rows.forEach(x => {
-      const ds = x.key.startsWith('ds:'), n = ds || x.kind === 'dataset' ? { title: x.name || x.ref, body: x.description } : metaName(x);
+      const ds = x.key.startsWith('ds:'), n = ds || x.kind === 'dataset' || META.view === 'relation' ? { title: x.name || x.ref, body: x.description } : metaName(x);
       const badge = ds ? (x.draft ? '<span class="bdg wait">승인 대기</span>' : '')
         : x.change ? `<span class="bdg warn">${x.kind === 'dataset' ? '설명 수정' : META_CHANGE[x.change]}</span>` : x.status === 'approved' ? '' : metaStatus(x.status);
       const row = el(`<button class="meta-item" data-ref="${esc(x.ref || x.name)}" ${META.sel === x.key ? 'aria-current="true"' : ''}>
@@ -378,9 +391,10 @@ function metaAside(l, m, x) {
   box.appendChild(metaFacts(m ? metaFactsOf(m, metaSyns(l, m)) : [['유형', x.d ? grpOf(x.d) : '지표 전용 테이블']]));
   const st = META.prev = META.prev || { by: '' };
   if (m) box.appendChild(metaValue(null, st, by => metaAsk(m, by, true), null, () => n));
+  if (m?.status === 'approved') box.appendChild(analyzeMetricButton(m));
   box.appendChild(qBtn('상세 보기', 'secondary', () => {
     if (m) metaTab('list');
-    else { metaGo(() => { metaClear(); META.view = 'ds'; META.sel = x.key; }); metaReveal(); }
+    else { metaGo(() => { semSelect('ds', x.key); }); metaReveal(); }
   }));
   return box;
 }
@@ -419,15 +433,17 @@ function metaModel(l, x) {
     add(el(`<p class="meta-text">${esc(x.description || '설명이 없습니다.')}</p>`),
       metaFacts([['유형', d ? grpOf(d) : '지표 전용 테이블'], ...(x.draft ? [['상태', '승인 대기'], ['적용 중인 설명', esc(ds.description || '없음')]] : [])]));
   }
+  if (ds) add(...semDatasetLinks(ds));
   add(metaSec('지표', !ds ? '<div class="mut">정의 파일 미등록 모델 — 지표를 등록할 수 없습니다.</div>'
     : ds.metrics.length ? metaChips([...ds.metrics.slice(0, 20).map(m => ['ref', m.ref, metaName(m).title]), ...(ds.metrics.length > 20 ? [['all', ds.name, `외 ${(ds.metrics.length - 20).toLocaleString()}개`]] : [])]) : '<div class="mut">없음</div>'));
   if (ds && metaIsSql(ds)) add(metaSec('생성 SQL', `<pre class="meta-code">${esc(ds.source)}</pre>`));
-  const cs = metaSec('컬럼', '');
+  const cs = metaSec(ds ? '차원' : '컬럼', '');
   add(cs);
   const t = qTable([{ label: '컬럼명', w: 200 }, { label: '유형', w: 110 }, { label: '설명' }], null, true);
-  cols.forEach(([name, type, desc]) => qBody(t).appendChild(el(`<tr><td class="mono">${esc(name)}</td>
+  cols.forEach(([name, type, desc]) => qBody(t).appendChild(el(`<tr><td class="mono">${ds ? `<button class="meta-link" data-dim="${esc(name)}">${esc(name)}</button>` : esc(name)}</td>
     <td class="mut">${esc(type || '—')}</td><td>${esc(desc || '—')}</td></tr>`)));
   cs.appendChild(t);
+  $$('[data-dim]', t).forEach(c => c.onclick = () => metaGo(() => semSelect('dimension', ds.name + '.' + c.dataset.dim)));
   $$('[data-ref]', b).forEach(c => c.onclick = () => metaPick(c.dataset.ref));
   $$('[data-all]', b).forEach(c => c.onclick = () => metaGo(() => { metaClear(); META.view = 'metric'; META.tab = 'list'; META.model = c.dataset.all; META.sel = null; }));
   if (v) {
@@ -649,6 +665,7 @@ function metaDetail(l, m) {
   const local = !!(l && l.configured), isLocal = !!m.change, n = metaName(m), cols = m.columns || [];
   const file = local ? l.metrics[m.ref] : null;        // 정의 파일의 같은 지표
   const head = metaHead(n.title, n.id);
+  if (!isLocal && m.status === 'approved') head.appendChild(analyzeMetricButton(m));
   if (local && m.change !== 'removed') head.appendChild(qBtn('편집', 'secondary', () => {
     META.edit = metaDraft({ ...m, ...(file || {}) }); render();
   }, { icon: 'pen' }));
@@ -717,6 +734,7 @@ function metaForm(v, isNew) {
   const cols = () => {
     const host = $('[data-fx="c"]', f), ds = META.graph.datasets.find(d => d.name === v.dataset);
     host.replaceChildren(el('<span class="t12 mut">컬럼</span>'));
+    if (isNew && META.view === 'derived') semFormula(f, ds, ex);
     ((ds && ds.fields) || []).forEach(c => chip(host, c.name, c.name));
   };
   $('[data-fx="f"]', f).appendChild(el('<span class="t12 mut">함수</span>'));
@@ -742,7 +760,7 @@ const metaUrl = v => `/semantic/local/metrics/${enc(v.dataset)}/${enc(v.name.tri
 const metaBody = v => ({ description: v.description, expression: v.expression, datatype: v.datatype,
   synonyms: v.synonyms.split(',').map(s => s.trim()).filter(Boolean) });
 
-/* 저장 — 끝나면 「승인 대기」에서 방금 쓴 지표를 보여 준다 */
+/* 저장 — 끝나면 「초안」에서 방금 쓴 지표를 보여 준다 */
 async function metaSave(v, btn, done) {
   if (!v.name.trim()) { toast('지표명을 입력해 주세요.', 'err'); return; }
   btn.disabled = true; $('span', btn).textContent = '검증 중…';
@@ -752,7 +770,7 @@ async function metaSave(v, btn, done) {
     const key = 'local:' + v.dataset + '.' + v.name.trim();
     const changed = (META.local.changes || []).some(c => 'local:' + c.ref === key);   // 고친 것이 없으면 변경 목록에 없다
     metaClear(); META.edit = META.prev = null; META.sqls = {};
-    META.view = changed ? 'chg' : 'metric'; META.sel = changed ? key : key.slice(6);
+    semSelect(changed ? 'chg' : semMetricView(key.slice(6)), changed ? key : key.slice(6));
     if (done) done();
     render();
   } catch (e) { metaFail(e, btn, '저장'); }
@@ -770,7 +788,11 @@ function metaEdit(m) {
 
 function metaNewModal() {
   const v = metaDraft(null);
-  const { m, close } = modal(`<div class="modal-h"><span class="modal-t">새 지표</span>
+  if (META.view === 'derived') {
+    const base = META.graph.datasets.find(d => d.metrics.some(m => m.status === 'approved'));
+    if (base) v.dataset = base.name;
+  }
+  const { m, close } = modal(`<div class="modal-h"><span class="modal-t">${META.view === 'derived' ? '새 파생 지표' : '새 지표'}</span>
     <button class="iconbtn sp" data-close aria-label="닫기">${ic('x')}</button></div><div class="modal-b"></div>
     <div class="modal-f"><button class="btn sp" data-close>취소</button></div>`);
   $('.modal-b', m).appendChild(metaForm(v, true));
@@ -778,9 +800,10 @@ function metaNewModal() {
   $('.modal-f', m).appendChild(ok);
 }
 
-HELP.metadata = { t: '메타데이터 관리', items: [
-  '지표 — 지표 정의와 실행 SQL 을 조회하고 편집합니다. 구성 요소를 선택하면 양쪽의 해당 구간이 표시됩니다.',
-  '분할 기준을 선택하고 값 조회를 실행하면 실제 데이터로 집계합니다.',
-  '모델 설명 — 데이터 모델의 설명을 편집합니다. 모델 생성과 SQL 수정은 데이터 맵에서 합니다.',
-  '승인 대기 — 저장한 변경 사항은 전체 승인을 실행하면 반영됩니다.',
-  '정의 파일 미등록 모델은 설명이 즉시 반영되며, 지표는 등록할 수 없습니다.'] };
+HELP.metadata = { t: '데이터 시맨틱', items: [
+  '시맨틱 모델에서 데이터셋의 설명, 차원과 원본 컬럼, 관계의 연결 키를 확인합니다.',
+  '지표 관리에서 계산식을 작성합니다. 집계 결과를 사칙연산한 식은 파생 지표로 분류합니다.',
+  '시맨틱 그래프에서 데이터셋과 지표의 연결을 따라갑니다.',
+  '승인된 지표에서 「이 지표로 분석」을 누르면 데이터 분석에서 차원과 필터를 추가할 수 있습니다.',
+  '초안에서 전체 승인하면 변경 이력에 승인 전후의 정의가 남습니다.',
+  '시맨틱 정의에 없는 모델은 설명을 저장하면 즉시 반영됩니다.'] };

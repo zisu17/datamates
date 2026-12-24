@@ -1,23 +1,3 @@
-/* ── b55 — 주소(해시) 라우팅 ────────────────────────────────────────────
-   이 앱은 화면을 바꿀 때 S 의 값만 고치고 #app 을 다시 그렸다. 브라우저 입장에서는
-   아무 일도 일어나지 않아서 주소가 그대로였고, 그래서 —
-     · 뒤로가기가 앱 안이 아니라 앱 밖으로 나갔고
-     · 새로고침하면 늘 홈이었고 (화면 위치는 메모리에만 있다)
-     · «이 파이프라인 실패 좀 봐줘» 하고 링크를 보낼 수가 없었다.
-
-   경로 방식(/pipeline/xxx)이 아니라 해시(#/pipeline/xxx)를 쓴다. 서버에 catch-all 이
-   없어서 경로 방식은 새로고침·직접 열기에서 404 가 난다(확인함). 해시는 서버가
-   관여하지 않는다.
-
-   주소는 «상태에서 뽑아낸다». go() 를 부르는 자리가 서른 곳이 넘고 화면을 바꾸는 길이
-   go() 만도 아니라(파이프라인 탭 열기·독 탭·모델 선택), 호출부마다 주소를 쓰게 하면
-   반드시 빠지는 곳이 생긴다. 대신 render() 뒤에서 지금 상태의 주소를 계산해 맞춘다 —
-   화면이 바뀌면 반드시 다시 그리므로 이 한 곳이면 전부 걸린다.
-
-   히스토리에 쌓는 기준은 «페이지가 바뀌었나» 다. 모델을 고르거나 독 탭을 옮기는 것까지
-   쌓으면 뒤로가기 한 번에 한 칸씩 밀려 정작 이전 페이지로 못 돌아간다. 그런 잔움직임은
-   replace 로 주소만 갈아 끼운다(공유·새로고침에는 그대로 반영된다). */
-
 (function () {
   const PAGES = ['home', 'ingest', 'modeling', 'pipeline', 'quality', 'metadata', 'analytics'];
 
@@ -28,11 +8,12 @@
      go() 는 끝에서 render() 를 부르는데, 옮기는 중에 그리면 같은 화면을 두 번
      그린다. 삼켜 두고 바깥에서 한 번만 그린다. */
   let silent = false;
-  let firstSync = true;  // 첫 주소 맞춤은 반드시 replace (아래 syncRoute 참고)
+  let firstSync = true;
 
   /* 상태 → 경로 */
   function routeOfState() {
     const p = PAGES.includes(S.page) ? S.page : 'home';
+    if (p === 'analytics' && S.anaView) return '/analytics/' + S.anaView;
     if (p === 'pipeline') {
       const id = S.openPipe && S.openPipe !== 'deps' ? S.openPipe : '';
       const tab = id && S.pipeTab ? '?tab=' + encodeURIComponent(S.pipeTab) : '';
@@ -68,6 +49,12 @@
     const tab = params.get('tab');
     const qv = params.get('v');       // 품질 화면 (dash · report · rules · detail · form · runs · errors)
 
+    if (page === 'analytics') {
+      S.anaView = ['pick', 'metrics', 'build'].includes(arg) ? arg : '';
+      if (S.anaView === 'build' && !BUILD.spec.modelId) S.anaView = 'pick';
+      go('analytics');
+      return;
+    }
     if (page === 'pipeline') {
       go('pipeline');       // silent 중이면 여기서 그리지 않는다
       /* 없는 id(지워진 파이프라인 링크 등)면 목록으로 떨어뜨린다. 그냥 두면 주소는
@@ -100,19 +87,14 @@
     const first = firstSync;
     firstSync = false;
     if (r === cur) return;
-    const pageChanged = cur === null || pageOf(r) !== pageOf(cur);
+    const from = cur;
+    const push = pageOf(r) !== pageOf(from) || pageOf(r) === 'analytics';
     cur = r;
     const url = '#' + encodeURI(r);
     if (location.hash === url) return;
     try {
-      /* 페이지가 바뀐 때만 히스토리에 쌓는다. 첫 진입과 «주소 교정» 은 replace —
-         알 수 없는 경로를 홈으로 떨어뜨린 것까지 히스토리에 쌓으면
-         뒤로가기가 그 잘못된 주소로 되돌아간다.
-         첫 맞춤(first)을 replace 로 못박는 이유: 이때 cur 은 아직 null 이라
-         pageChanged 가 늘 참이라서, 그냥 두면 앱을 여는 것만으로 히스토리가
-         한 칸 쌓여 뒤로가기 한 번이 헛돈다. */
-      if (pageChanged && restored && !first && !forceReplace) history.pushState(null, '', url);
-      else history.replaceState(null, '', url);
+      if (push && restored && !first && !forceReplace) history.pushState({ from }, '', url);
+      else history.replaceState(history.state, '', url);
     } catch (e) { location.hash = r; }   // file:// 등 pushState 가 막힌 환경
   }
 

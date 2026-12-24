@@ -8,7 +8,7 @@ if (!CAPS.menus.includes('analytics')) CAPS.menus.push('analytics');
 
 S.anaTab = S.anaTab || 'list';       // 'list' | 대시보드 id
 S.anaTabs = S.anaTabs || [];         // 열린 대시보드 id (탭 순서)
-S.anaView = S.anaView || '';         // '' | 'pick' | 'build' — b54 마법사
+S.anaView = S.anaView || '';
 S.anaPart = S.anaPart || 'dash';     // 목록에서 보는 것 — 'dash' 전체 대시보드 | 'mart' 분석 대상 데이터
 S.anaF = S.anaF || '전체';           // 전체 | 즐겨찾기 | 갱신 필요
 S.anaMode = S.anaMode || 'card';     // 카드 | 목록
@@ -176,7 +176,7 @@ const anaState = (it) => !(it.models || []).length ? ['', '연결된 데이터 �
   : it.needsRefresh ? ['warn', '갱신 필요'] : ['ok', '최신 상태'];
 const anaStateHtml = (it) => { const [k, t] = anaState(it); return `<span class="dc-state ${k}"><i></i>${t}</span>`; };
 const anaDay = (v) => anaWhen(v).slice(5, 16) || '—';      // 카드에는 월-일 시:분만. 전체 시각은 title
-const anaNew = () => { buildReset(''); S.anaView = 'pick'; render(); };
+const anaNew = () => { buildReset(''); analysisPicker = newAnalysisPicker(); S.anaView = 'pick'; render(); };
 const ANA_ICON = '<span class="dc-i">' + ic('chart') + '</span>';
 
 /* 즐겨찾기 버튼 — 카드와 목록이 함께 쓴다 */
@@ -246,6 +246,7 @@ function anaMartTable(marts, used) {
       <td class="wc-table__num num">${m.cols == null ? '—' : m.cols}</td><td>${n ? `${n}곳` : '—'}</td><td class="dc-acts"></td></tr>`);
     tr.lastChild.appendChild(qBtn('분석', 'secondary', () => {
       buildReset(m.id);
+      BUILD.fromPicker = false;
       if (typeof buildLoadColumns === 'function') buildLoadColumns(m.id);
       S.anaView = 'build'; render();
     }, { size: 'sm' }));
@@ -415,7 +416,8 @@ function pageAnalytics() {
   page.appendChild(body);
 
   const d = S.anaTab !== 'list' && anaDash(S.anaTab);
-  if (S.anaView === 'build') anaBuild(body);              // b54.js
+  if (S.anaView === 'metrics') renderMetricAnalysis(body);
+  else if (S.anaView === 'build') anaBuild(body);
   else if (!S.anaView && d) anaDetailView(body, d);
   else {
     const main = el(`<main class="wc-shell__main cn-scroll" data-k="ana-${S.anaView || S.anaPart}"></main>`);

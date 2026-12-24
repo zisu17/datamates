@@ -35,6 +35,7 @@ function go(page, arg) {
 
   const r = R();
   if (!r.menus.includes(page)) { toast('이 역할에서는 사용할 수 없는 화면입니다.', 'warn'); return; }
+  if (S.page === 'analytics' && page !== 'analytics') S.anaView = '';
   S.page = page;
   if (page === 'pipeline') S.pipe = arg || null;
   if (page === 'quality') S.quality = arg || null;
@@ -58,6 +59,7 @@ function render() {
   app.classList.toggle('nar', t.nar);
   app.classList.toggle('xnar', t.xnar);
   markService();
+  disposeMetricChart();
   const kept = KEEP_SCROLL.map(([q]) => { const e = $(q, app); return e && e.scrollTop ? [e.scrollTop, e.__sig] : null; });
   app.innerHTML = '';
   app.classList.toggle('on-home', S.page === 'home');
@@ -143,7 +145,7 @@ function markService() {
 
 /* 앱 틀 — 맥 창에는 제목줄이 없고 창 단추가 화면 왼쪽 위에 얹힌다. 서비스 화면에는 왼쪽 아이콘 줄이,
    홈에는 위쪽 한 줄이 붙는다. 도움말·알림·환경 설정은 어느 쪽에서나 여기 있다(환경 설정은 맥 메뉴의 ⌘, 로도 열린다). */
-const RAIL_N = { ingest: '수집', modeling: '모델', pipeline: '파이프라인', quality: '품질', analytics: '분석', metadata: '메타' };
+const RAIL_N = { ingest: '수집', modeling: '모델', pipeline: '파이프라인', quality: '품질', analytics: '분석', metadata: '시맨틱' };
 function rail() {
   const home = S.page === 'home';
   const nNoti = NOTIS.filter(n => n.k === 'err' || n.k === 'warn').length;
@@ -200,7 +202,7 @@ document.addEventListener('keydown', (e) => {
   if (b) { hpopClose(); b.focus(); }
 });
 
-/* 서비스 메뉴(왼쪽) — 수집 · 품질 · 분석 · 메타데이터 관리가 함께 쓴다.
+/* 서비스 메뉴(왼쪽) — 수집 · 품질 · 분석 · 데이터 시맨틱이 함께 쓴다.
    act {label, go} 는 그 서비스에서 가장 자주 하는 일, groups 는 [묶음 이름, [{label, icon, n, on, go}]].
    모델·파이프라인의 왼쪽 목록과 함께 «상세 사이드바»(.lpane)다 — 고정하거나 띄운다(pinBtn). */
 function svcNav(act, groups) {

@@ -135,7 +135,7 @@ const MENUS = [
   { id:'pipeline', label:'데이터 파이프라인', icon:'pipe' },
   { id:'quality', label:'데이터 품질', icon:'shield' },
   { id:'analytics', label:'데이터 분석', icon:'chart' },
-  { id:'metadata', label:'메타데이터 관리', icon:'book' },
+  { id:'metadata', label:'데이터 시맨틱', icon:'book' },
 ];
 
 const S = {

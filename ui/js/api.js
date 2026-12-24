@@ -2121,13 +2121,13 @@
       </div>
       <div class="dk-desc" id="dkDescBox"></div></div>`);
 
-    /* 설명 — 보기만 한다. 모델의 뜻(설명·지표)을 적는 곳은 메타데이터 관리 하나다(b58). */
+    /* 설명 — 보기만 한다. 모델의 뜻(설명·지표)을 적는 곳은 데이터 시맨틱 하나다(b58). */
     const db = $('#dkDescBox', box), desc = isModel ? metaDesc(d) : { text: d.desc };
     const wait = isModel && !d.desc && !META.graph;
     db.appendChild(el(`<p class="dk-desc-ro" title="${esc(desc.text || '')}">${esc(desc.text || (wait ? '설명을 불러오는 중…' : isModel && META.graph.error ? '설명을 불러오지 못했습니다.' : '설명이 없습니다.'))}</p>`));
     if (desc.draft) db.appendChild(el('<span class="bdg wait" title="승인 전 설명">승인 대기</span>'));
     if (isModel && R().canModel && META.graph && !META.graph.error) {
-      db.appendChild(qBtn('설명 편집', 'ghost', () => metaOpenDesc(d), { size: 'sm', icon: 'pen', title: '메타데이터 관리에서 편집' }));
+      db.appendChild(qBtn('설명 편집', 'ghost', () => metaOpenDesc(d), { size: 'sm', icon: 'pen', title: '데이터 시맨틱에서 편집' }));
     }
 
     /* 저장 위치 복사 — 쿼리 창에 붙여 넣으려고 매번 손으로 옮겨 적던 값이다. */
@@ -2151,7 +2151,7 @@
 
   /* 이 모델에 연결된 지표 — 게시된 시맨틱 정의(META, b58)에서 읽는 컬럼으로 찾는다.
      SOURCE 는 지표가 읽는 컬럼의 원천(upstream)으로 찾는다. COUNT(*) 처럼 읽는 컬럼이
-     없는 지표는 그 지표가 놓인 테이블로 찾는다. 고치는 곳은 메타데이터 관리 하나다. */
+     없는 지표는 그 지표가 놓인 테이블로 찾는다. 고치는 곳은 데이터 시맨틱 하나다. */
   function dkMetrics(d) {
     const g = META.graph;
     const card = el(`<section class="dk-card dk-sql"><div class="dk-card-h"><span>지표</span><span class="t12 mut"></span></div></section>`);
@@ -2177,7 +2177,7 @@
       const box = el(`<details class="dk-mg" ${i === 0 ? 'open' : ''}><summary>${ic14('chev')}<b class="mono">${esc(ds.name)}</b>
         <span>${['조인 지표', '하위 모델 지표', '모델 지표'][near]} ${ms.length}개</span></summary></details>`);
       ms.forEach(([m, cols]) => {
-        const row = el(`<div class="dk-m"><div class="row g8"><button class="mono trunc" title="메타데이터 관리에서 열기">${esc(m.name)}</button>${metaStatus(m.status)}</div>
+        const row = el(`<div class="dk-m"><div class="row g8"><button class="mono trunc" title="데이터 시맨틱에서 열기">${esc(m.name)}</button>${metaStatus(m.status)}</div>
           <p>${esc(m.description || '설명이 없습니다.')}</p>
           <pre>${esc(m.expression || '')}</pre>
           <span class="t12 mut">${cols.length ? `참조 컬럼 <span class="mono">${[...new Set(cols)].map(esc).join(', ')}</span>` : '행 수 집계'}</span></div>`);

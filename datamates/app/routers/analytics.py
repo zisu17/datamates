@@ -194,7 +194,13 @@ def build_save(body: dict[str, Any]) -> dict[str, Any]:
     spec, name = body.get("spec") or {}, (body.get("name") or "").strip()
     if not name:
         raise ApiError("INVALID_ARGUMENT", "차트 이름을 입력해 주세요.")
-    qbuild.validate(spec)
+    if spec.get("semantic") is True:
+        # 승인 정의로 다시 검증한다. 클라이언트의 SQL과 모델 ID는 저장하지 않는다.
+        spec = {k: spec[k] for k in ("semantic", "metrics", "dimensions", "filters", "viz") if k in spec}
+        result = qbuild.run(spec)
+        spec.update(modelId=result["modelId"], modelIds=result["models"])
+    else:
+        qbuild.validate(spec)
     title, dash_id = (body.get("newDashboardTitle") or "").strip(), body.get("dashboardId")
     if title:
         dash_id = board.create_dashboard(title)
@@ -206,7 +212,7 @@ def build_save(body: dict[str, Any]) -> dict[str, Any]:
 
 def model_analyses(model_id: str) -> dict[str, Any]:
     """이 모델(= DATA MART)을 쓰는 분석. 마트 지정 해제를 막는 근거다."""
-    return {"analyses": [{"id": c["id"], "name": c["name"]} for c in board.charts() if c["model_id"] == model_id],
+    return {"analyses": [{"id": c["id"], "name": c["name"]} for c in board.charts() if model_id in c["modelIds"]],
             "dashboards": []}
 
 

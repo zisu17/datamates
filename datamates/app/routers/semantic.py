@@ -19,7 +19,7 @@ router = APIRouter(prefix="/semantic", tags=["semantic"])
 
 @router.get("/graph")
 def get_graph(refresh: bool = Query(False, description="쓰지 않는다. 파일이 바뀌면 늘 새로 읽는다")) -> dict[str, Any]:
-    """승인된 지표 정의. 메타데이터 관리 화면이 그린다."""
+    """승인된 지표 정의. 데이터 시맨틱 화면이 그린다."""
     return graphcheck.explore(refresh)
 
 
@@ -51,6 +51,11 @@ def get_drift(refresh: bool = Query(False, description="캐시를 무시하고 �
 def get_local() -> dict[str, Any]:
     """고치는 중인 정의와, 승인된 정의와의 차이."""
     return ossie.state()
+
+
+@router.get("/history")
+def get_history() -> list[dict]:
+    return ossie.history()
 
 
 @router.post("/local/approve")

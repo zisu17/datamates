@@ -46,10 +46,12 @@ def configured() -> bool:
 
 def load(p: Path) -> dict[str, Any]:
     key = (str(p), p.stat().st_mtime)
-    if key not in _DOCS:
+    doc = _DOCS.get(key)
+    if doc is None:
+        doc = YAML(typ="safe").load(p.read_text(encoding="utf-8"))
         _DOCS.clear()
-        _DOCS[key] = YAML(typ="safe").load(p.read_text(encoding="utf-8"))
-    return _DOCS[key]
+        _DOCS[key] = doc
+    return doc
 
 
 def _ext(item: dict[str, Any]) -> dict[str, Any]:
@@ -156,8 +158,18 @@ def _upstream(phys_col: str, edges: dict[str, list[str]], depth: int = 8) -> lis
     return out
 
 
+def _derived(sql: str) -> bool:
+    """집계 결과끼리 또는 집계 결과와 상수를 사칙연산한 식을 분류한다."""
+    try:
+        tree = sqlglot.parse_one(sql, read="snowflake")
+    except SqlglotError:
+        return False
+    return any(node.find(exp.AggFunc) is not None for node in tree.walk()
+               if isinstance(node, (exp.Add, exp.Sub, exp.Mul, exp.Div)))
+
+
 def explore(refresh: bool = False) -> dict[str, Any]:
-    """승인된 지표 정의 — 메타데이터 관리 화면이 그린다."""
+    """승인된 지표 정의 — 데이터 시맨틱 화면이 그린다."""
     p = _file()
     if not p:
         return {"configured": False}
@@ -182,7 +194,7 @@ def explore(refresh: bool = False) -> dict[str, Any]:
     def metric(ds: str, m: dict[str, Any]) -> dict[str, Any]:
         return {"dataset": ds, "name": m["name"], "ref": f"{ds}.{m['name']}",
                 "description": m.get("description") or "", "datatype": m.get("datatype") or "",
-                "expression": sql_of(m), "status": _ext(m).get("status", "draft"),
+                "expression": sql_of(m), "derived": _derived(sql_of(m)), "status": _ext(m).get("status", "draft"),
                 "synonyms": (m.get("ai_context") or {}).get("synonyms") or [],
                 "columns": [{"column": c, "upstream": _upstream(c, edges)}
                             for c in sorted(set(by_metric.get((ds, m["name"]), [])))]}
@@ -190,13 +202,16 @@ def explore(refresh: bool = False) -> dict[str, Any]:
     datasets = [{
         "name": ds["name"], "description": ds.get("description") or "", "source": sql_of(ds, "source"),
         "primaryKey": ds.get("primary_key") or [],
-        "fields": [{"name": f["name"], "datatype": f.get("datatype") or "", "description": f.get("description") or "",
+        "uniqueKeys": ds.get("unique_keys") or [],
+        "fields": [{"name": f["name"], "expression": sql_of(f),
+                    "synonyms": (f.get("ai_context") or {}).get("synonyms") or [], "datatype": f.get("datatype") or "", "description": f.get("description") or "",
                     "columns": sorted(set(by_field.get(f"{ds['name']}.{f['name']}", [])))} for f in ds.get("fields") or []],
         "metrics": [metric(ds["name"], m) for m in ds.get("metrics") or []],
     } for ds in doc.get("datasets") or []]
     return {"configured": True, "model": doc.get("name"), "revision": _ext(doc).get("revision"),
             "datasetsTotal": len(datasets), "datasets": datasets, "modelMetrics": [],
             "joins": [{"name": j.get("name"), "from": j.get("from"), "to": j.get("to"),
+                       "fromColumns": j.get("from_columns") or [], "toColumns": j.get("to_columns") or [],
                        "status": _ext(j).get("status", "draft")} for j in doc.get("relationships") or []]}
 
 

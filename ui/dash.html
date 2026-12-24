@@ -52,7 +52,7 @@ function draw() {
   const g = document.createElement('div'); g.className = 'd-grid'; app.appendChild(g);
   D.items.forEach((it, i) => {
     const c = document.createElement('section'); c.className = 'd-card' + (it.wide || D.items.length === 1 ? ' wide' : '');
-    c.innerHTML = `<div class="d-h"><span class="trunc">${esc(it.name)}</span>${EDIT ? `
+    c.innerHTML = `<div class="d-h"><span class="trunc">${esc(it.name)}</span>${it.truncated ? `<small class="mut">처음 ${it.rowCount}행</small>` : ''}${EDIT ? `
       <button class="btn sm" data-a="up" ${i ? '' : 'disabled'} aria-label="앞으로">←</button>
       <button class="btn sm" data-a="down" ${i < D.items.length - 1 ? '' : 'disabled'} aria-label="뒤로">→</button>
       <button class="btn sm" data-a="wide">${it.wide ? '좁게' : '넓게'}</button>
