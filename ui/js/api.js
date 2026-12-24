@@ -721,12 +721,11 @@
 
   /* ---------------------------------------------------------- 데이터 미리보기 */
 
-  /* 미리보기는 웨어하우스 조회라 15초쯤 걸린다. 화면을 그릴 때마다 부르면 못 쓰므로
-     탭을 열었을 때 한 번만 가져오고 결과를 모델에 붙여 둔다. */
+  /* 원천과 모델 모두 탭을 열 때 한 번 조회하고 결과를 재사용한다. */
   const previewing = new Set();
 
   function loadPreview(d, onDone) {
-    if (!d || d.kind === 'source' && d.__dbtType === 'source') return;
+    if (!d) return;
     if (d.__prevLoaded || previewing.has(d.id)) return;
     previewing.add(d.id);
     api(`/catalog/${enc(d.id)}/preview?limit=20`)
@@ -2313,8 +2312,7 @@
         b.appendChild(el(`<div class="empty">${ic('db')}<span class="empty-t">미리보기를 불러오지 못했습니다.</span>
           <span>${esc(d.__prevError)}</span></div>`));
       } else if (!d.__prevLoaded) {
-        b.appendChild(el(`<div class="empty">${ic('clock')}<span class="empty-t">데이터 조회 중…</span>
-          <span>약 15초 소요됩니다.</span></div>`));
+        b.appendChild(el(`<div class="empty">${ic('clock')}<span class="empty-t">데이터 조회 중…</span></div>`));
         loadPreview(d, () => { if (S.dockTab === 'preview') render(); });
       } else if (!d.prev.length) {
         b.appendChild(el(`<div class="empty">${ic('db')}<span class="empty-t">표시할 행이 없습니다.</span></div>`));
